@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+
+# Local data and generated artifacts
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+weather_snapshot.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
