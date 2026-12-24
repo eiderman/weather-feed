@@ -334,14 +334,10 @@ async def build_snapshot(user_agent: str) -> dict[str, Any]:
 
         waz522 = await client.get_zone("forecast", "WAZ522")
         waz522_forecast = await waz522.fetch_forecast(client)
-        waz522_snow_wind = []
         waz522_by_name: dict[str, dict[str, Any]] = {}
-        waz522_by_index: list[dict[str, Any]] = []
         for period in waz522_forecast.periods:
             parsed = _extract_snow_wind_for_5000ft(period)
             if parsed is not None:
-                waz522_snow_wind.append(parsed)
-                waz522_by_index.append(parsed)
                 key = (period.name or "").strip().lower()
                 if key and key not in waz522_by_name:
                     waz522_by_name[key] = parsed
@@ -350,12 +346,10 @@ async def build_snapshot(user_agent: str) -> dict[str, Any]:
         point_forecast = await point.fetch_forecast(client)
         point_hourly = await point.fetch_hourly_forecast(client)
         enriched_point_periods: list[dict[str, Any]] = []
-        for idx, period in enumerate(point_forecast.periods):
+        for period in point_forecast.periods:
             base = _forecast_period_to_dict(period)
             key = (period.name or "").strip().lower()
             zone_match = waz522_by_name.get(key)
-            if zone_match is None and idx < len(waz522_by_index):
-                zone_match = waz522_by_index[idx]
             enriched = _enrich_point_period_with_zone(base, zone_match)
             enriched = _tag_period_with_alert_events(enriched, alerts_by_zone)
             enriched_point_periods.append(enriched)

@@ -320,7 +320,8 @@ class AWDBClient:
         end = _format_date_param(end_date)
         if not begin or not end:
             raise ValueError("begin_date and end_date are required for reportGenerator CSV")
-        report_elements = ",".join(f"{code}::value" for code in normalized)
+        fields: tuple[str, ...] = ("value", "qcFlag", "qaFlag") if get_flags else ("value",)
+        report_elements = ",".join(f"{code}::{field}" for code in normalized for field in fields)
         path = (
             f"{self.report_base_url}/reportGenerator/view_csv/customSingleStationReport/"
             f"{duration_enum.value.lower()}/{station_triplet}/{begin},{end}/{report_elements}"
@@ -332,6 +333,7 @@ class AWDBClient:
             element_codes=normalized,
             duration=duration_enum,
             ordinal=ordinal,
+            fields=fields,
         )
 
     @staticmethod
@@ -342,6 +344,7 @@ class AWDBClient:
         element_codes: list[str],
         duration: Duration | str,
         ordinal: int,
+        fields: tuple[str, ...] = ("value",),
     ) -> list[SnotelObservation]:
         duration_enum = _normalize_duration(duration)
         lines = [line for line in payload_text.splitlines() if line and not line.lstrip().startswith("#")]
@@ -351,6 +354,7 @@ class AWDBClient:
         rows = [row for row in reader if row]
         if not rows:
             return []
+        stride = len(fields)
         observations: list[SnotelObservation] = []
         for row in rows:
             timestamp = row[0].strip() if row else ""
@@ -363,23 +367,31 @@ class AWDBClient:
             if bounds is None:
                 continue
             start_date, end_date = bounds
-            for idx, code in enumerate(element_codes, start=1):
-                value_raw = row[idx].strip() if idx < len(row) else ""
-                if value_raw == "":
-                    value = None
-                else:
-                    value = AWDBClient._to_float(value_raw)
+            for idx, code in enumerate(element_codes):
+                base_col = 1 + idx * stride
+                value: float | None = None
+                qc_flag: str | None = None
+                qa_flag: str | None = None
+                for offset, field in enumerate(fields):
+                    col_idx = base_col + offset
+                    raw = row[col_idx].strip() if col_idx < len(row) else ""
+                    if field == "value":
+                        value = None if raw == "" else AWDBClient._to_float(raw)
+                    elif field == "qcFlag":
+                        qc_flag = raw or None
+                    elif field == "qaFlag":
+                        qa_flag = raw or None
                 observations.append(
-                        SnotelObservation(
-                            station_triplet=station_triplet,
-                            element_code=code,
-                            ordinal=ordinal,
-                            duration=duration_enum,
-                            start_date=start_date,
-                            end_date=end_date,
+                    SnotelObservation(
+                        station_triplet=station_triplet,
+                        element_code=code,
+                        ordinal=ordinal,
+                        duration=duration_enum,
+                        start_date=start_date,
+                        end_date=end_date,
                         value=value,
-                        qc_flag=None,
-                        qa_flag=None,
+                        qc_flag=qc_flag,
+                        qa_flag=qa_flag,
                         extras={"source": "reportGenerator_csv"},
                     )
                 )

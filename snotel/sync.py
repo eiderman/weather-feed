@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+import threading
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -62,6 +63,7 @@ class SnotelSQLiteStore:
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
+        self._write_lock = threading.Lock()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
@@ -117,7 +119,7 @@ class SnotelSQLiteStore:
         return candidate
 
     def _initialize_sync(self) -> None:
-        with self._connect() as conn:
+        with self._write_lock, self._connect() as conn:
             exists = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='snotel_observations'"
             ).fetchone()
@@ -253,7 +255,7 @@ class SnotelSQLiteStore:
         if not observations:
             return 0
         aggregated_rows = self._aggregate_rows(observations)
-        with self._connect() as conn:
+        with self._write_lock, self._connect() as conn:
             before = conn.total_changes
             prepared: list[tuple[Any, ...]] = []
             for row in aggregated_rows:
@@ -349,7 +351,7 @@ class SnotelSQLiteStore:
         return await asyncio.to_thread(self._latest_timestamp_sync, station_triplet, element_code)
 
     def _set_latest_timestamp_sync(self, station_triplet: str, element_code: str, last_timestamp: str) -> None:
-        with self._connect() as conn:
+        with self._write_lock, self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO snotel_sync_state (station_triplet, element_code, last_timestamp)
@@ -375,7 +377,7 @@ class SnotelSQLiteStore:
     ) -> dict[str, int]:
         target_columns = columns or DEFAULT_OUTLIER_COLUMNS
         results: dict[str, int] = {}
-        with self._connect() as conn:
+        with self._write_lock, self._connect() as conn:
             for column in target_columns:
                 if column not in OBSERVATION_COLUMNS:
                     continue
@@ -674,6 +676,117 @@ async def update_current_data(
     return changed
 
 
+def _chunk_elements(elements: list[str], chunk_size: int) -> list[list[str]]:
+    step = max(1, chunk_size)
+    ordered = sorted(elements)
+    return [ordered[idx : idx + step] for idx in range(0, len(ordered), step)]
+
+
+async def _earliest_hourly_begin_date(
+    client: AWDBClient,
+    station_triplet: str,
+    selected_elements: list[str],
+) -> str | None:
+    station_elements = await client.get_station_elements(station_triplet)
+    selected = set(selected_elements)
+    begin_candidates = [
+        item["beginDate"]
+        for item in station_elements
+        if isinstance(item, dict)
+        and str(item.get("durationName", "")).upper() == "HOURLY"
+        and str(item.get("elementCode", "")).upper() in selected
+        and isinstance(item.get("beginDate"), str)
+        and item["beginDate"]
+    ]
+    return min(begin_candidates).split(" ")[0] if begin_candidates else None
+
+
+async def _sync_hourly_windows(
+    *,
+    mode: str,
+    client: AWDBClient,
+    store: SnotelSQLiteStore,
+    station_triplet: str,
+    selected_elements: list[str],
+    windows: list[tuple[str, str]],
+    chunk_size: int,
+    max_concurrency: int,
+    progress: bool,
+    extra_summary: str = "",
+) -> int:
+    batches = _chunk_elements(selected_elements, chunk_size)
+    jobs = [
+        (batch_idx, batch, window_idx, begin, end)
+        for batch_idx, batch in enumerate(batches, start=1)
+        for window_idx, (begin, end) in enumerate(windows, start=1)
+    ]
+    total_batches = len(batches)
+    total_windows = len(windows)
+    total_jobs = len(jobs)
+    worker_count = min(max(1, max_concurrency), total_jobs)
+
+    if progress:
+        suffix = f" {extra_summary}" if extra_summary else ""
+        print(
+            f"[{mode}] station={station_triplet} elements={len(selected_elements)} "
+            f"batches={total_batches} windows={total_windows} concurrency={max(1, max_concurrency)}{suffix}"
+        )
+
+    if not jobs:
+        return 0
+
+    queue: asyncio.Queue[tuple[int, list[str], int, str, str]] = asyncio.Queue()
+    for job in jobs:
+        queue.put_nowait(job)
+
+    total_changed = 0
+    all_latest: str | None = None
+    completed = 0
+
+    async def _worker() -> None:
+        nonlocal total_changed, all_latest, completed
+        while True:
+            try:
+                batch_idx, batch, window_idx, begin, end = queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            observations = await client.get_data_for_elements(
+                station_triplet,
+                elements=batch,
+                begin_date=begin,
+                end_date=end,
+                duration="HOURLY",
+            )
+            changed = await store.upsert_observations(observations)
+            latest = max((item.end_date for item in observations), default="")
+            completed += 1
+            total_changed += changed
+            if latest and (all_latest is None or latest > all_latest):
+                all_latest = latest
+            if progress:
+                print(
+                    f"[{mode}] {completed}/{total_jobs} "
+                    f"batch={batch_idx}/{total_batches} window={window_idx}/{total_windows} "
+                    f"year={begin[:4]} elements={','.join(batch)} "
+                    f"observations={len(observations)} changed={changed} total_changed={total_changed}"
+                )
+
+    workers = [asyncio.create_task(_worker()) for _ in range(worker_count)]
+    try:
+        await asyncio.gather(*workers)
+    except BaseException:
+        for worker in workers:
+            if not worker.done():
+                worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        raise
+
+    if all_latest is not None:
+        for code in selected_elements:
+            await store.set_latest_timestamp(station_triplet, code, all_latest)
+    return total_changed
+
+
 async def replace_hourly_history(
     *,
     db_path: str | Path,
@@ -685,7 +798,7 @@ async def replace_hourly_history(
     max_concurrency: int = 6,
     progress: bool = True,
 ) -> int:
-    """Populate missing HOURLY years using one all-sensors call per missing year."""
+    """Populate missing HOURLY years in bounded parallel batches."""
     store = SnotelSQLiteStore(db_path)
     await store.initialize()
 
@@ -698,23 +811,8 @@ async def replace_hourly_history(
         if not selected_elements:
             return 0
 
-        station_elements = await client.get_station_elements(station_triplet)
-        begin_candidates: list[str] = []
-        for item in station_elements:
-            if not isinstance(item, dict):
-                continue
-            code = str(item.get("elementCode", "")).upper()
-            duration = str(item.get("durationName", "")).upper()
-            if duration != "HOURLY" or code not in set(selected_elements):
-                continue
-            begin_raw = item.get("beginDate")
-            if isinstance(begin_raw, str) and begin_raw:
-                begin_candidates.append(begin_raw)
-        earliest = min(begin_candidates).split(" ")[0] if begin_candidates else None
         today = datetime.now(timezone.utc).date().isoformat()
-        if earliest is None:
-            earliest = today
-
+        earliest = await _earliest_hourly_begin_date(client, station_triplet, selected_elements) or today
         all_windows = _build_year_windows(earliest, today)
         with sqlite3.connect(str(db_path)) as conn:
             year_rows = conn.execute(
@@ -728,37 +826,18 @@ async def replace_hourly_history(
         existing_years = {row[0] for row in year_rows if row and isinstance(row[0], str) and len(row[0]) == 4}
         windows = [window for window in all_windows if window[0][:4] not in existing_years]
 
-        total_changed = 0
-        all_latest: str | None = None
-        batch = sorted(selected_elements)
-        if progress:
-            print(
-                f"[replace] station={station_triplet} elements={len(batch)} "
-                f"existing_years={len(existing_years)} missing_years={len(windows)}"
-            )
-        for idx, (begin, end) in enumerate(windows, start=1):
-            observations = await client.get_data_for_elements(
-                station_triplet,
-                elements=batch,
-                begin_date=begin,
-                end_date=end,
-                duration="HOURLY",
-            )
-            changed = await store.upsert_observations(observations)
-            total_changed += changed
-            latest = max((item.end_date for item in observations), default="")
-            if latest and (all_latest is None or latest > all_latest):
-                all_latest = latest
-            if progress:
-                print(
-                    f"[replace] {idx}/{len(windows)} year={begin[:4]} "
-                    f"observations={len(observations)} changed={changed} total_changed={total_changed}"
-                )
-
-    if all_latest is not None:
-        for code in selected_elements:
-            await store.set_latest_timestamp(station_triplet, code, all_latest)
-    return total_changed
+        return await _sync_hourly_windows(
+            mode="replace",
+            client=client,
+            store=store,
+            station_triplet=station_triplet,
+            selected_elements=selected_elements,
+            windows=windows,
+            chunk_size=chunk_size,
+            max_concurrency=max_concurrency,
+            progress=progress,
+            extra_summary=f"existing_years={len(existing_years)} missing_years={len(windows)}",
+        )
 
 
 async def update_hourly_history(
@@ -787,18 +866,7 @@ async def update_hourly_history(
 
         latest_seen = await store.get_latest_timestamp(station_triplet, selected_elements[0])
         if latest_seen is None:
-            station_elements = await client.get_station_elements(station_triplet)
-            begin_candidates = []
-            for item in station_elements:
-                if not isinstance(item, dict):
-                    continue
-                code = str(item.get("elementCode", "")).upper()
-                duration = str(item.get("durationName", "")).upper()
-                if duration == "HOURLY" and code in set(selected_elements):
-                    begin_raw = item.get("beginDate")
-                    if isinstance(begin_raw, str) and begin_raw:
-                        begin_candidates.append(begin_raw)
-            begin_value = min(begin_candidates).split(" ")[0] if begin_candidates else None
+            begin_value = await _earliest_hourly_begin_date(client, station_triplet, selected_elements)
         else:
             begin_value = _next_hourly_timestamp(latest_seen)
 
@@ -807,63 +875,19 @@ async def update_hourly_history(
         if start_date > now_stamp:
             return 0
         windows = _build_year_windows(start_date, now_stamp)
-        batches = [sorted(selected_elements)]
-        total_batches = len(batches)
-        total_windows = len(windows)
-        semaphore = asyncio.Semaphore(max(1, max_concurrency))
 
-        async def _fetch_window(
-            batch_idx: int,
-            batch: list[str],
-            window_idx: int,
-            begin: str,
-            end: str,
-        ) -> tuple[int, int, str, str, int]:
-            async with semaphore:
-                observations = await client.get_data_for_elements(
-                    station_triplet,
-                    elements=batch,
-                    begin_date=begin,
-                    end_date=end,
-                    duration="HOURLY",
-                )
-            changed = await store.upsert_observations(observations)
-            latest = max((item.end_date for item in observations), default="")
-            return batch_idx, window_idx, latest, ",".join(batch), changed
-
-        if progress:
-            print(
-                f"[update] station={station_triplet} elements={len(selected_elements)} "
-                f"batches={total_batches} windows={total_windows} concurrency={max(1, max_concurrency)} "
-                f"begin={start_date} end={now_stamp}"
-            )
-
-        tasks = [
-            asyncio.create_task(_fetch_window(batch_idx, batch, window_idx, begin, end))
-            for batch_idx, batch in enumerate(batches, start=1)
-            for window_idx, (begin, end) in enumerate(windows, start=1)
-        ]
-
-        total_changed = 0
-        all_latest: str | None = None
-        completed = 0
-        for task in asyncio.as_completed(tasks):
-            batch_idx, window_idx, latest, batch_label, changed = await task
-            completed += 1
-            total_changed += changed
-            if latest and (all_latest is None or latest > all_latest):
-                all_latest = latest
-            if progress:
-                print(
-                    f"[update] {completed}/{len(tasks)} "
-                    f"batch={batch_idx}/{total_batches} window={window_idx}/{total_windows} "
-                    f"elements={batch_label} changed={changed} total_changed={total_changed}"
-                )
-
-    if all_latest is not None:
-        for code in selected_elements:
-            await store.set_latest_timestamp(station_triplet, code, all_latest)
-    return total_changed
+        return await _sync_hourly_windows(
+            mode="update",
+            client=client,
+            store=store,
+            station_triplet=station_triplet,
+            selected_elements=selected_elements,
+            windows=windows,
+            chunk_size=chunk_size,
+            max_concurrency=max_concurrency,
+            progress=progress,
+            extra_summary=f"begin={start_date} end={now_stamp}",
+        )
 
 
 async def clean_hourly_outliers(
