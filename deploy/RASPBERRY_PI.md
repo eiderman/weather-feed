@@ -48,7 +48,7 @@ asyncio.run(main())
 
 Publish `weather.json` to a **separate public GitHub repository** that also serves the static web client on GitHub Pages (keeping hourly data commits out of the source code repo and making `./weather.json` same-origin with zero CORS issues):
 
-1. Create a dedicated public repo (e.g., `old-blewett-weather-pages`) with GitHub Pages enabled from the `main` branch root.
+1. Use the dedicated public repo `eiderman/blewett_weather` (`git@github.com:eiderman/blewett_weather.git`) with GitHub Pages enabled from the `main` branch root.
 2. Generate an SSH deploy key on the Pi (no passphrase):
    ```bash
    ssh-keygen -t ed25519 -C "pi-weatherstation-deploy" -f ~/.ssh/weatherstation_deploy -N ""
@@ -65,9 +65,9 @@ Publish `weather.json` to a **separate public GitHub repository** that also serv
    ```
 5. Clone the Pages repo and set commit identity:
    ```bash
-   git clone git@github-weather-pages:<you>/old-blewett-weather-pages.git ~/old-blewett-weather-pages
-   git -C ~/old-blewett-weather-pages config user.name "WeatherStation Pi"
-   git -C ~/old-blewett-weather-pages config user.email "weatherstation-bot@users.noreply.github.com"
+   git clone git@github-weather-pages:eiderman/blewett_weather.git ~/blewett_weather
+   git -C ~/blewett_weather config user.name "WeatherStation Pi"
+   git -C ~/blewett_weather config user.email "weatherstation-bot@users.noreply.github.com"
    ```
 
 ## 5. Configure Environment & Smoke Test
