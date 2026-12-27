@@ -194,10 +194,13 @@ class OpenMeteoClient:
         timezone: str = "auto",
         models: str = "best_match",
         forecast_days: int = 7,
+        past_days: int | None = None,
     ) -> ForecastResponse:
         """Fetch elevation-adjusted current, hourly, and daily forecast data in canonical metric units."""
         if forecast_days < 1 or forecast_days > 16:
             raise ValueError("forecast_days must be between 1 and 16")
+        if past_days is not None and (past_days < 0 or past_days > 92):
+            raise ValueError("past_days must be between 0 and 92")
 
         params: dict[str, str] = {
             "latitude": str(latitude),
@@ -215,6 +218,8 @@ class OpenMeteoClient:
             params["elevation"] = _format_elevation(elevation)
         if models:
             params["models"] = models
+        if past_days is not None:
+            params["past_days"] = str(past_days)
 
         payload = await self._request_json(f"{self.forecast_base_url}/v1/forecast", params=params)
         try:

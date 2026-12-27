@@ -261,6 +261,7 @@ def test_get_forecast_converts_mixed_or_imperial_payload_units_safely() -> None:
                 forecast = await client.get_forecast(47.3482, -120.6734)
 
         assert "elevation" not in captured_params
+        assert "past_days" not in captured_params
         assert forecast.current is not None
         assert forecast.current.temperature is not None
         assert forecast.current.temperature.c == pytest.approx(0.0)
@@ -272,6 +273,27 @@ def test_get_forecast_converts_mixed_or_imperial_payload_units_safely() -> None:
         assert forecast.current.freezing_level_height.m == pytest.approx(1524.0)
         assert forecast.current.snowfall is not None
         assert forecast.current.snowfall.mm == pytest.approx(25.4)
+
+    asyncio.run(_run())
+
+
+def test_get_forecast_past_days_param_and_validation() -> None:
+    captured_params: dict[str, str] = {}
+
+    async def _run() -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured_params.update(dict(request.url.params))
+            return httpx.Response(200, json=_sample_metric_forecast_payload())
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+            async with OpenMeteoClient(client=http_client) as client:
+                await client.get_forecast(47.3482, -120.6734, elevation=1308, past_days=14)
+                with pytest.raises(ValueError):
+                    await client.get_forecast(47.3482, -120.6734, past_days=-1)
+                with pytest.raises(ValueError):
+                    await client.get_forecast(47.3482, -120.6734, past_days=93)
+
+        assert captured_params["past_days"] == "14"
 
     asyncio.run(_run())
 
