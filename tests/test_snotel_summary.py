@@ -375,3 +375,31 @@ def test_qc_flags_s_and_r_filtered_in_summary_and_null_outliers(tmp_path: Path) 
         assert nulled == {"snwd": 1, "wteq": 1}
 
     asyncio.run(_run())
+
+
+def test_clean_hourly_series_rejects_ultrasonic_spikes_and_smooths() -> None:
+    from datetime import timedelta
+    from snotel.sync import clean_hourly_series
+
+    t0 = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+    # Normal snowpack ~20 in with a mid-series +15 in spike, small jitter, and a latest-point +10 in spike
+    raw = [
+        (t0, 20.0),
+        (t0 + timedelta(hours=1), 20.0),
+        (t0 + timedelta(hours=2), 35.0),  # mid-series ultrasonic spike -> rejected
+        (t0 + timedelta(hours=3), 21.0),
+        (t0 + timedelta(hours=4), 20.0),
+        (t0 + timedelta(hours=5), 21.0),
+        (t0 + timedelta(hours=6), 31.0),  # latest-point unconfirmed spike -> rejected
+    ]
+    cleaned = clean_hourly_series(raw, max_step_diff=4.0, smooth_window=3)
+    assert [dt for dt, _ in cleaned] == [
+        t0,
+        t0 + timedelta(hours=1),
+        t0 + timedelta(hours=3),
+        t0 + timedelta(hours=4),
+        t0 + timedelta(hours=5),
+    ]
+    # Latest cleaned & 3-hour-median-smoothed reading should be median(21.0, 20.0, 21.0) == 21.0
+    assert cleaned[-1][1] == pytest.approx(21.0)
+

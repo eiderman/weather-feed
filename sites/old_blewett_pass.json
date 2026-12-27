@@ -1,0 +1,17 @@
+{
+  "site_name": "Old Blewett Pass",
+  "latitude": 47.3482,
+  "longitude": -120.6734,
+  "elevation_m": 1308,
+  "timezone": "America/Los_Angeles",
+  "nws_alert_zones": ["WAZ523", "WAZ048"],
+  "nws_snow_zones": ["WAZ523", "WAZ048"],
+  "snow_level_threshold_m": 1524,
+  "snotel_triplet": "352:WA:SNTL",
+  "cwop_station_id": "GW3895",
+  "madis_station_id": "G3895",
+  "enable_air_quality": true,
+  "enable_astronomy": true,
+  "enable_aurora": true,
+  "cadence_minutes": 60
+}

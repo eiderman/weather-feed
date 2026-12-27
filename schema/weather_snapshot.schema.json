@@ -1,0 +1,3010 @@
+{
+  "$defs": {
+    "AirQualityPointItem": {
+      "additionalProperties": false,
+      "description": "Single air-quality observation or forecast point (µg/m³ for particulates/gases).",
+      "properties": {
+        "dust": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dust"
+        },
+        "ozone": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ozone"
+        },
+        "pm10": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pm10"
+        },
+        "pm2_5": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pm2 5"
+        },
+        "time_utc": {
+          "title": "Time Utc",
+          "type": "string"
+        },
+        "us_aqi": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Us Aqi"
+        }
+      },
+      "required": [
+        "time_utc"
+      ],
+      "title": "AirQualityPointItem",
+      "type": "object"
+    },
+    "AirQualitySection": {
+      "additionalProperties": false,
+      "description": "Current and hourly wildfire smoke / air quality metrics from Open-Meteo.",
+      "properties": {
+        "dust": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dust"
+        },
+        "hourly": {
+          "items": {
+            "$ref": "#/$defs/AirQualityPointItem"
+          },
+          "title": "Hourly",
+          "type": "array"
+        },
+        "observed_at_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed At Utc"
+        },
+        "ozone": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ozone"
+        },
+        "pm10": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pm10"
+        },
+        "pm2_5": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pm2 5"
+        },
+        "us_aqi": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Us Aqi"
+        }
+      },
+      "title": "AirQualitySection",
+      "type": "object"
+    },
+    "AlertsSection": {
+      "additionalProperties": false,
+      "description": "Union of NWS border-zone alerts and synthetic alerts.",
+      "properties": {
+        "nws": {
+          "items": {
+            "$ref": "#/$defs/NWSAlertItem"
+          },
+          "title": "Nws",
+          "type": "array"
+        },
+        "synthetic": {
+          "items": {
+            "$ref": "#/$defs/SyntheticAlert"
+          },
+          "title": "Synthetic",
+          "type": "array"
+        }
+      },
+      "title": "AlertsSection",
+      "type": "object"
+    },
+    "AstronomySection": {
+      "additionalProperties": false,
+      "description": "Local sun/moon darkness windows and active/upcoming meteor showers.",
+      "properties": {
+        "meteor_showers": {
+          "items": {
+            "$ref": "#/$defs/MeteorShowerItem"
+          },
+          "title": "Meteor Showers",
+          "type": "array"
+        },
+        "sun_moon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SunMoonItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "AstronomySection",
+      "type": "object"
+    },
+    "AuroraSection": {
+      "additionalProperties": false,
+      "description": "Aggregated aurora and geomagnetic snapshot from NOAA SWPC.",
+      "properties": {
+        "active_alerts": {
+          "items": {
+            "$ref": "#/$defs/GeomagneticAlertItem"
+          },
+          "title": "Active Alerts",
+          "type": "array"
+        },
+        "current_g_scale": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current G Scale"
+        },
+        "current_g_text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current G Text"
+        },
+        "feed_errors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Feed Errors",
+          "type": "object"
+        },
+        "fetched_at_utc": {
+          "title": "Fetched At Utc",
+          "type": "string"
+        },
+        "forecast_g_scale_max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forecast G Scale Max"
+        },
+        "forecast_kp_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forecast Kp Max"
+        },
+        "kp_forecast": {
+          "items": {
+            "$ref": "#/$defs/KpForecastItem"
+          },
+          "title": "Kp Forecast",
+          "type": "array"
+        },
+        "observed_kp": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Kp"
+        },
+        "observed_kp_time_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Kp Time Utc"
+        },
+        "ovation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OvationSummaryItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "solar_wind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SolarWindItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "fetched_at_utc"
+      ],
+      "title": "AuroraSection",
+      "type": "object"
+    },
+    "CurrentConditions": {
+      "additionalProperties": false,
+      "description": "Pre-interpreted current conditions and solar/heat telemetry in canonical metric units.",
+      "properties": {
+        "apparent_temperature": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
+        "cloud_cover": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Cover"
+        },
+        "cloud_cover_high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Cover High"
+        },
+        "cloud_cover_low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Cover Low"
+        },
+        "cloud_cover_mid": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Cover Mid"
+        },
+        "cwop_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "active",
+                "stale",
+                "offline"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwop Status"
+        },
+        "dew_point": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dew Point"
+        },
+        "direct_normal_irradiance": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Direct Normal Irradiance"
+        },
+        "direct_radiation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Direct Radiation"
+        },
+        "freezing_level_height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Freezing Level Height"
+        },
+        "precip_today": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
+        "precip_yesterday": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
+        "pressure": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pressure"
+        },
+        "rain": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
+        "relative_humidity": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relative Humidity"
+        },
+        "shortwave_radiation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shortwave Radiation"
+        },
+        "snow_depth": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
+        "temperature": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
+        "uv_index": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uv Index"
+        },
+        "uv_index_clear_sky": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uv Index Clear Sky"
+        },
+        "water_year_precip": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
+        "weather_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weather Code"
+        },
+        "weather_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weather Description"
+        },
+        "wet_bulb_temperature": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wet Bulb Temperature"
+        },
+        "wind": {
+          "$ref": "#/$defs/ResolvedWind"
+        },
+        "winter_rain_override_active": {
+          "default": false,
+          "title": "Winter Rain Override Active",
+          "type": "boolean"
+        },
+        "yesterday_temperature": {
+          "$ref": "#/$defs/ResolvedTempRange"
+        }
+      },
+      "title": "CurrentConditions",
+      "type": "object"
+    },
+    "DailyForecastItem": {
+      "additionalProperties": false,
+      "description": "Single daily elevation-adjusted forecast point from Open-Meteo (metric).",
+      "properties": {
+        "apparent_temperature_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Apparent Temperature Max"
+        },
+        "apparent_temperature_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Apparent Temperature Min"
+        },
+        "date": {
+          "title": "Date",
+          "type": "string"
+        },
+        "precipitation_probability_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precipitation Probability Max"
+        },
+        "precipitation_sum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precipitation Sum"
+        },
+        "snowfall_sum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snowfall Sum"
+        },
+        "sunrise_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sunrise Utc"
+        },
+        "sunset_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sunset Utc"
+        },
+        "temperature_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature Max"
+        },
+        "temperature_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature Min"
+        },
+        "uv_index_clear_sky_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uv Index Clear Sky Max"
+        },
+        "uv_index_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uv Index Max"
+        },
+        "weather_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weather Code"
+        },
+        "weather_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weather Description"
+        },
+        "wind_gusts_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wind Gusts Max"
+        },
+        "wind_speed_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wind Speed Max"
+        }
+      },
+      "required": [
+        "date"
+      ],
+      "title": "DailyForecastItem",
+      "type": "object"
+    },
+    "DarknessWindowItem": {
+      "additionalProperties": false,
+      "description": "Continuous local nighttime darkness window across midnight (UTC).",
+      "properties": {
+        "end_utc": {
+          "title": "End Utc",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "astronomical",
+            "nautical",
+            "civil"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "start_utc": {
+          "title": "Start Utc",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_utc",
+        "end_utc",
+        "kind"
+      ],
+      "title": "DarknessWindowItem",
+      "type": "object"
+    },
+    "ForecastSection": {
+      "additionalProperties": false,
+      "description": "Combined forecast data: Open-Meteo primary + NWS border-zone comparison.",
+      "properties": {
+        "nws_zones": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NWSZoneForecast"
+          },
+          "title": "Nws Zones",
+          "type": "object"
+        },
+        "open_meteo_daily": {
+          "items": {
+            "$ref": "#/$defs/DailyForecastItem"
+          },
+          "title": "Open Meteo Daily",
+          "type": "array"
+        },
+        "open_meteo_hourly": {
+          "items": {
+            "$ref": "#/$defs/HourlyForecastItem"
+          },
+          "title": "Open Meteo Hourly",
+          "type": "array"
+        },
+        "primary_source": {
+          "const": "open_meteo",
+          "default": "open_meteo",
+          "title": "Primary Source",
+          "type": "string"
+        }
+      },
+      "title": "ForecastSection",
+      "type": "object"
+    },
+    "GeomagneticAlertItem": {
+      "additionalProperties": false,
+      "description": "Active geomagnetic watch, warning, or alert from NOAA SWPC.",
+      "properties": {
+        "headline": {
+          "title": "Headline",
+          "type": "string"
+        },
+        "issue_time_utc": {
+          "title": "Issue Time Utc",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "product_id": {
+          "title": "Product Id",
+          "type": "string"
+        },
+        "valid_from_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid From Utc"
+        },
+        "valid_to_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid To Utc"
+        }
+      },
+      "required": [
+        "product_id",
+        "issue_time_utc",
+        "headline",
+        "message"
+      ],
+      "title": "GeomagneticAlertItem",
+      "type": "object"
+    },
+    "HistoricalComparisonItem": {
+      "additionalProperties": false,
+      "description": "Day-of-year (±window_days) historical comparison from local SQLite.",
+      "properties": {
+        "precip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoricalMetricItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "snow_depth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoricalMetricItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "swe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoricalMetricItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "target_month_day": {
+          "title": "Target Month Day",
+          "type": "string"
+        },
+        "window_days": {
+          "default": 3,
+          "title": "Window Days",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "target_month_day"
+      ],
+      "title": "HistoricalComparisonItem",
+      "type": "object"
+    },
+    "HistoricalMetricItem": {
+      "additionalProperties": false,
+      "description": "Historical day-of-year statistics for a single snowpack metric.",
+      "properties": {
+        "current": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "median": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Median"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "percent_of_median": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Percent Of Median"
+        },
+        "percentile": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Percentile"
+        },
+        "sample_years": {
+          "default": 0,
+          "title": "Sample Years",
+          "type": "integer"
+        }
+      },
+      "title": "HistoricalMetricItem",
+      "type": "object"
+    },
+    "HourlyForecastItem": {
+      "additionalProperties": false,
+      "description": "Single hourly elevation-adjusted forecast point from Open-Meteo (metric).",
+      "properties": {
+        "apparent_temperature": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Apparent Temperature"
+        },
+        "cloud_cover": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Cover"
+        },
+        "cloud_cover_high": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Cover High"
+        },
+        "cloud_cover_low": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Cover Low"
+        },
+        "cloud_cover_mid": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cloud Cover Mid"
+        },
+        "dew_point": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dew Point"
+        },
+        "direct_normal_irradiance": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Direct Normal Irradiance"
+        },
+        "direct_radiation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Direct Radiation"
+        },
+        "freezing_level_height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Freezing Level Height"
+        },
+        "precipitation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precipitation"
+        },
+        "precipitation_probability": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precipitation Probability"
+        },
+        "relative_humidity": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Relative Humidity"
+        },
+        "shortwave_radiation": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shortwave Radiation"
+        },
+        "snow_depth": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snow Depth"
+        },
+        "snowfall": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snowfall"
+        },
+        "temperature": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature"
+        },
+        "time_utc": {
+          "title": "Time Utc",
+          "type": "string"
+        },
+        "uv_index": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uv Index"
+        },
+        "uv_index_clear_sky": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uv Index Clear Sky"
+        },
+        "weather_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weather Code"
+        },
+        "weather_description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weather Description"
+        },
+        "wet_bulb_temperature": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wet Bulb Temperature"
+        },
+        "wind_direction": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wind Direction"
+        },
+        "wind_direction_cardinal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wind Direction Cardinal"
+        },
+        "wind_gusts": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wind Gusts"
+        },
+        "wind_speed": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wind Speed"
+        }
+      },
+      "required": [
+        "time_utc"
+      ],
+      "title": "HourlyForecastItem",
+      "type": "object"
+    },
+    "KpForecastItem": {
+      "additionalProperties": false,
+      "description": "Single 3-hour planetary K-index observation or prediction.",
+      "properties": {
+        "kp": {
+          "title": "Kp",
+          "type": "number"
+        },
+        "noaa_scale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Noaa Scale"
+        },
+        "status": {
+          "enum": [
+            "observed",
+            "estimated",
+            "predicted"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "time_utc": {
+          "title": "Time Utc",
+          "type": "string"
+        }
+      },
+      "required": [
+        "time_utc",
+        "kp",
+        "status"
+      ],
+      "title": "KpForecastItem",
+      "type": "object"
+    },
+    "LocationInfo": {
+      "additionalProperties": false,
+      "description": "Target site coordinates, elevation (m), and configured upstream station/zone IDs.",
+      "properties": {
+        "cwop_station_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwop Station Id"
+        },
+        "elevation": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Elevation"
+        },
+        "latitude": {
+          "title": "Latitude",
+          "type": "number"
+        },
+        "longitude": {
+          "title": "Longitude",
+          "type": "number"
+        },
+        "madis_station_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Madis Station Id"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "nws_alert_zones": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Nws Alert Zones",
+          "type": "array"
+        },
+        "nws_snow_zones": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Nws Snow Zones",
+          "type": "array"
+        },
+        "snotel_triplet": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snotel Triplet"
+        },
+        "timezone": {
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "latitude",
+        "longitude",
+        "timezone"
+      ],
+      "title": "LocationInfo",
+      "type": "object"
+    },
+    "MeteorShowerItem": {
+      "additionalProperties": false,
+      "description": "Active or upcoming major Northern Hemisphere meteor shower.",
+      "properties": {
+        "active_end": {
+          "title": "Active End",
+          "type": "string"
+        },
+        "active_start": {
+          "title": "Active Start",
+          "type": "string"
+        },
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "days_to_peak": {
+          "title": "Days To Peak",
+          "type": "integer"
+        },
+        "details_url": {
+          "title": "Details Url",
+          "type": "string"
+        },
+        "moon_illumination_pct": {
+          "title": "Moon Illumination Pct",
+          "type": "number"
+        },
+        "moon_interference": {
+          "enum": [
+            "low",
+            "moderate",
+            "high"
+          ],
+          "title": "Moon Interference",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "peak_date": {
+          "title": "Peak Date",
+          "type": "string"
+        },
+        "peak_duration_hours": {
+          "default": 24.0,
+          "title": "Peak Duration Hours",
+          "type": "number"
+        },
+        "peak_overlaps_darkness": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Overlaps Darkness"
+        },
+        "peak_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Utc"
+        },
+        "status": {
+          "enum": [
+            "peak",
+            "active",
+            "upcoming"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "viewing_note": {
+          "title": "Viewing Note",
+          "type": "string"
+        },
+        "zhr": {
+          "title": "Zhr",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "active_start",
+        "active_end",
+        "peak_date",
+        "zhr",
+        "status",
+        "days_to_peak",
+        "moon_illumination_pct",
+        "moon_interference",
+        "viewing_note",
+        "details_url"
+      ],
+      "title": "MeteorShowerItem",
+      "type": "object"
+    },
+    "MountainPassSection": {
+      "additionalProperties": true,
+      "description": "Placeholder for Phase 10 WSDOT Blewett Pass restrictions and NWAC avalanche danger.",
+      "properties": {},
+      "title": "MountainPassSection",
+      "type": "object"
+    },
+    "NWSAlertItem": {
+      "additionalProperties": false,
+      "description": "Deduplicated active NWS alert with border-zone attribution.",
+      "properties": {
+        "area_desc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Area Desc"
+        },
+        "certainty": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Certainty"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "effective_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effective Utc"
+        },
+        "ends_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ends Utc"
+        },
+        "event": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event"
+        },
+        "expires_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires Utc"
+        },
+        "headline": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Headline"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "instruction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Instruction"
+        },
+        "onset_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Onset Utc"
+        },
+        "sender_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sender Name"
+        },
+        "sent_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sent Utc"
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Severity"
+        },
+        "urgency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Urgency"
+        },
+        "zones": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Zones",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "NWSAlertItem",
+      "type": "object"
+    },
+    "NWSZoneForecast": {
+      "additionalProperties": false,
+      "description": "Zone forecast for a single NWS forecast zone (e.g. WAZ523 or WAZ048).",
+      "properties": {
+        "forecast_office": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forecast Office"
+        },
+        "periods": {
+          "items": {
+            "$ref": "#/$defs/NWSZonePeriod"
+          },
+          "title": "Periods",
+          "type": "array"
+        },
+        "updated_at_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Updated At Utc"
+        },
+        "zone_id": {
+          "title": "Zone Id",
+          "type": "string"
+        },
+        "zone_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zone Name"
+        }
+      },
+      "required": [
+        "zone_id"
+      ],
+      "title": "NWSZoneForecast",
+      "type": "object"
+    },
+    "NWSZonePeriod": {
+      "additionalProperties": false,
+      "description": "Single NWS zone forecast period with extracted snow-level and accumulation details.",
+      "properties": {
+        "detailed_forecast": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detailed Forecast"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "number": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Number"
+        },
+        "snow_accumulation_mentions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Snow Accumulation Mentions",
+          "type": "array"
+        },
+        "snow_level_in_focus": {
+          "default": false,
+          "title": "Snow Level In Focus",
+          "type": "boolean"
+        },
+        "snow_level_mentions_m": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Snow Level Mentions M",
+          "type": "array"
+        },
+        "snow_level_min_m": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snow Level Min M"
+        },
+        "snow_mentioned": {
+          "default": false,
+          "title": "Snow Mentioned",
+          "type": "boolean"
+        }
+      },
+      "title": "NWSZonePeriod",
+      "type": "object"
+    },
+    "OvationSummaryItem": {
+      "additionalProperties": false,
+      "description": "Local and northern-horizon aurora probabilities from NOAA OVATION.",
+      "properties": {
+        "forecast_time_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Forecast Time Utc"
+        },
+        "north_horizon_max_probability": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "North Horizon Max Probability"
+        },
+        "observation_time_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observation Time Utc"
+        },
+        "overhead_probability": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Overhead Probability"
+        },
+        "site_lat": {
+          "title": "Site Lat",
+          "type": "integer"
+        },
+        "site_lon_360": {
+          "title": "Site Lon 360",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "site_lon_360",
+        "site_lat"
+      ],
+      "title": "OvationSummaryItem",
+      "type": "object"
+    },
+    "ResolvedMetric": {
+      "additionalProperties": false,
+      "description": "Pre-interpreted scalar metric with winning source attribution.",
+      "properties": {
+        "is_fallback": {
+          "default": false,
+          "title": "Is Fallback",
+          "type": "boolean"
+        },
+        "observed_at_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed At Utc"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "cwop",
+                "snotel",
+                "open_meteo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "title": "ResolvedMetric",
+      "type": "object"
+    },
+    "ResolvedTempRange": {
+      "additionalProperties": false,
+      "description": "Pre-interpreted min/max temperature range (e.g., yesterday's extremes in °C).",
+      "properties": {
+        "is_fallback": {
+          "default": false,
+          "title": "Is Fallback",
+          "type": "boolean"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "observed_at_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed At Utc"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "cwop",
+                "snotel",
+                "open_meteo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "title": "ResolvedTempRange",
+      "type": "object"
+    },
+    "ResolvedWind": {
+      "additionalProperties": false,
+      "description": "Pre-interpreted wind observation with winning source attribution (m/s, degrees).",
+      "properties": {
+        "direction": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Direction"
+        },
+        "direction_cardinal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Direction Cardinal"
+        },
+        "gusts": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gusts"
+        },
+        "is_fallback": {
+          "default": false,
+          "title": "Is Fallback",
+          "type": "boolean"
+        },
+        "observed_at_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed At Utc"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "cwop",
+                "snotel",
+                "open_meteo"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "speed": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Speed"
+        }
+      },
+      "title": "ResolvedWind",
+      "type": "object"
+    },
+    "SnapshotMeta": {
+      "additionalProperties": false,
+      "description": "Generation metadata for a published snapshot.",
+      "properties": {
+        "cadence_minutes": {
+          "default": 60,
+          "title": "Cadence Minutes",
+          "type": "integer"
+        },
+        "generated_at_utc": {
+          "title": "Generated At Utc",
+          "type": "string"
+        }
+      },
+      "required": [
+        "generated_at_utc"
+      ],
+      "title": "SnapshotMeta",
+      "type": "object"
+    },
+    "SnotelCurrentMetrics": {
+      "additionalProperties": false,
+      "description": "Latest cleaned SNOTEL measurements in canonical metric units.",
+      "properties": {
+        "duration": {
+          "default": "daily",
+          "enum": [
+            "daily",
+            "hourly"
+          ],
+          "title": "Duration",
+          "type": "string"
+        },
+        "observed_at_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed At Utc"
+        },
+        "precip_accum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precip Accum"
+        },
+        "precip_today": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precip Today"
+        },
+        "precip_yesterday": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precip Yesterday"
+        },
+        "snow_depth": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snow Depth"
+        },
+        "station_triplet": {
+          "title": "Station Triplet",
+          "type": "string"
+        },
+        "swe": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Swe"
+        },
+        "temperature_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature Max"
+        },
+        "temperature_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature Min"
+        },
+        "temperature_obs": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temperature Obs"
+        },
+        "water_year_precip": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Water Year Precip"
+        }
+      },
+      "required": [
+        "station_triplet"
+      ],
+      "title": "SnotelCurrentMetrics",
+      "type": "object"
+    },
+    "SnotelDeltasItem": {
+      "additionalProperties": false,
+      "description": "24h / 48h / 72h snowpack and precipitation deltas (snow depth in m, SWE/precip in mm).",
+      "properties": {
+        "precip_24h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precip 24H"
+        },
+        "precip_48h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precip 48H"
+        },
+        "precip_72h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precip 72H"
+        },
+        "snow_depth_24h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snow Depth 24H"
+        },
+        "snow_depth_48h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snow Depth 48H"
+        },
+        "snow_depth_72h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snow Depth 72H"
+        },
+        "swe_24h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Swe 24H"
+        },
+        "swe_48h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Swe 48H"
+        },
+        "swe_72h": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Swe 72H"
+        }
+      },
+      "title": "SnotelDeltasItem",
+      "type": "object"
+    },
+    "SnowpackSection": {
+      "additionalProperties": false,
+      "description": "SNOTEL current snowpack, multi-day deltas, and optional historical comparison.",
+      "properties": {
+        "deltas": {
+          "$ref": "#/$defs/SnotelDeltasItem"
+        },
+        "historical_comparison": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HistoricalComparisonItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "snotel_current": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnotelCurrentMetrics"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "SnowpackSection",
+      "type": "object"
+    },
+    "SolarWindItem": {
+      "additionalProperties": false,
+      "description": "Latest real-time solar wind IMF Bz (nT) and speed (km/s) summary.",
+      "properties": {
+        "bt_nt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bt Nt"
+        },
+        "bz_gsm_nt": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bz Gsm Nt"
+        },
+        "density_p_cm3": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Density P Cm3"
+        },
+        "observed_at_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed At Utc"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "speed_kms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Speed Kms"
+        }
+      },
+      "title": "SolarWindItem",
+      "type": "object"
+    },
+    "SourceStatus": {
+      "additionalProperties": true,
+      "description": "Structured health and error metadata for a data source or sub-feed.",
+      "properties": {
+        "data_timestamp_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data Timestamp Utc"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "fetched_at_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fetched At Utc"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "stale",
+            "degraded",
+            "offline",
+            "disabled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "sub_sources": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceStatus"
+          },
+          "title": "Sub Sources",
+          "type": "object"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "title": "SourceStatus",
+      "type": "object"
+    },
+    "SunMoonItem": {
+      "additionalProperties": false,
+      "description": "Sunrise/sunset, twilight, tonight's darkness window, and moon state.",
+      "properties": {
+        "astronomical_dawn_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Astronomical Dawn Utc"
+        },
+        "astronomical_dusk_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Astronomical Dusk Utc"
+        },
+        "civil_dawn_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Civil Dawn Utc"
+        },
+        "civil_dusk_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Civil Dusk Utc"
+        },
+        "darkness_window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DarknessWindowItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "local_date": {
+          "title": "Local Date",
+          "type": "string"
+        },
+        "moon_illumination_pct": {
+          "title": "Moon Illumination Pct",
+          "type": "number"
+        },
+        "moon_phase_days": {
+          "title": "Moon Phase Days",
+          "type": "number"
+        },
+        "moon_phase_name": {
+          "title": "Moon Phase Name",
+          "type": "string"
+        },
+        "moonrise_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Moonrise Utc"
+        },
+        "moonset_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Moonset Utc"
+        },
+        "nautical_dawn_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nautical Dawn Utc"
+        },
+        "nautical_dusk_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nautical Dusk Utc"
+        },
+        "sunrise_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sunrise Utc"
+        },
+        "sunset_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sunset Utc"
+        },
+        "timezone_name": {
+          "title": "Timezone Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "local_date",
+        "timezone_name",
+        "moon_phase_days",
+        "moon_phase_name",
+        "moon_illumination_pct"
+      ],
+      "title": "SunMoonItem",
+      "type": "object"
+    },
+    "SyntheticAlert": {
+      "additionalProperties": false,
+      "description": "Cross-source synthetic alert (populated by weatherstation.alerts in Phase 6).",
+      "properties": {
+        "category": {
+          "title": "Category",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "metrics": {
+          "additionalProperties": true,
+          "title": "Metrics",
+          "type": "object"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "advisory",
+            "watch",
+            "prime"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "summary": {
+          "title": "Summary",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "valid_from_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid From Utc"
+        },
+        "valid_until_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Valid Until Utc"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "severity",
+        "title",
+        "summary"
+      ],
+      "title": "SyntheticAlert",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Published Old Blewett Pass weather snapshot (pure metric, UTC ISO-8601 timestamps).",
+  "properties": {
+    "air_quality": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AirQualitySection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "alerts": {
+      "$ref": "#/$defs/AlertsSection"
+    },
+    "astronomy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AstronomySection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "aurora": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AuroraSection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "current": {
+      "$ref": "#/$defs/CurrentConditions"
+    },
+    "forecast": {
+      "$ref": "#/$defs/ForecastSection"
+    },
+    "location": {
+      "$ref": "#/$defs/LocationInfo"
+    },
+    "meta": {
+      "$ref": "#/$defs/SnapshotMeta"
+    },
+    "mountain_pass": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MountainPassSection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "snowpack": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SnowpackSection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "source_status": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SourceStatus"
+      },
+      "title": "Source Status",
+      "type": "object"
+    },
+    "units": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Units",
+      "type": "object"
+    }
+  },
+  "required": [
+    "meta",
+    "location"
+  ],
+  "title": "WeatherSnapshot",
+  "type": "object"
+}
