@@ -7,7 +7,7 @@ import csv
 import io
 import json
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
@@ -16,6 +16,37 @@ import httpx
 from .exceptions import AWDBAPIError
 
 DEFAULT_AWDB_BASE_URL = "https://wcc.sc.egov.usda.gov/awdbRestApi"
+# NRCS Report Generator timestamps omit offsets and stay in fixed PST (UTC-8, no DST) year-round.
+SNOTEL_FIXED_PST = timezone(timedelta(hours=-8))
+
+
+def parse_snotel_timestamp(value: str | date | datetime) -> datetime:
+    """Parse an NRCS SNOTEL timestamp (fixed PST UTC-8 when naive) into a UTC-aware datetime."""
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo is not None else value.replace(tzinfo=SNOTEL_FIXED_PST)
+        return dt.astimezone(timezone.utc).replace(microsecond=0)
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day, tzinfo=SNOTEL_FIXED_PST).astimezone(timezone.utc)
+    text = value.strip()
+    if not text:
+        raise ValueError("SNOTEL timestamp cannot be empty")
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    if "T" not in normalized and " " in normalized:
+        normalized = normalized.replace(" ", "T", 1)
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        parsed_date = date.fromisoformat(text)
+        dt = datetime(parsed_date.year, parsed_date.month, parsed_date.day, tzinfo=SNOTEL_FIXED_PST)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=SNOTEL_FIXED_PST)
+    return dt.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def format_utc_timestamp(dt: datetime) -> str:
+    """Format a UTC datetime as canonical ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) for SQLite TEXT storage."""
+    utc_dt = parse_snotel_timestamp(dt)
+    return utc_dt.isoformat().replace("+00:00", "Z")
 
 
 class Duration(str, Enum):
@@ -81,8 +112,8 @@ class SnotelObservation:
     element_code: str
     ordinal: int
     duration: Duration
-    start_date: str
-    end_date: str
+    start_date: datetime
+    end_date: datetime
     value: float | None
     qc_flag: str | None = None
     qa_flag: str | None = None
@@ -91,6 +122,11 @@ class SnotelObservation:
     average: float | None = None
     median: float | None = None
     extras: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        self.duration = _normalize_duration(self.duration)
+        self.start_date = parse_snotel_timestamp(self.start_date)
+        self.end_date = parse_snotel_timestamp(self.end_date)
 
 
 class AWDBClient:
@@ -360,13 +396,11 @@ class AWDBClient:
             timestamp = row[0].strip() if row else ""
             if not timestamp or timestamp.lower() == "date":
                 continue
-            if duration_enum is Duration.HOURLY and len(timestamp) == 10:
-                # Some hourly exports can return a date-only value. Treat it as local midnight.
-                timestamp = f"{timestamp} 00:00"
             bounds = AWDBClient._build_date_bounds({"date": timestamp}, duration=duration_enum.value)
             if bounds is None:
                 continue
-            start_date, end_date = bounds
+            start_dt = parse_snotel_timestamp(bounds[0])
+            end_dt = parse_snotel_timestamp(bounds[1])
             for idx, code in enumerate(element_codes):
                 base_col = 1 + idx * stride
                 value: float | None = None
@@ -387,8 +421,8 @@ class AWDBClient:
                         element_code=code,
                         ordinal=ordinal,
                         duration=duration_enum,
-                        start_date=start_date,
-                        end_date=end_date,
+                        start_date=start_dt,
+                        end_date=end_dt,
                         value=value,
                         qc_flag=qc_flag,
                         qa_flag=qa_flag,

@@ -1,0 +1,375 @@
+import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+
+from snotel import (
+    AWDBClient,
+    Duration,
+    SnotelObservation,
+    SnotelSQLiteStore,
+    parse_snotel_timestamp,
+    replace_history,
+    summarize_observations,
+    summarize_snotel_live,
+    update_history,
+    update_hourly_history,
+)
+
+
+def _obs(
+    triplet: str,
+    code: str,
+    stamp: str,
+    value: float | None,
+    *,
+    duration: Duration = Duration.DAILY,
+    qc_flag: str | None = None,
+) -> SnotelObservation:
+    return SnotelObservation(
+        station_triplet=triplet,
+        element_code=code,
+        ordinal=1,
+        duration=duration,
+        start_date=parse_snotel_timestamp(stamp),
+        end_date=parse_snotel_timestamp(stamp),
+        value=value,
+        qc_flag=qc_flag,
+    )
+
+
+def test_fixed_pst_to_utc_across_winter_and_summer_dst() -> None:
+    # SNOTEL stays in fixed PST (UTC-8) year-round — never shifts to PDT (-7) in summer.
+    assert parse_snotel_timestamp("2026-01-15 06:00") == datetime(2026, 1, 15, 14, 0, tzinfo=timezone.utc)
+    assert parse_snotel_timestamp("2026-07-15 06:00") == datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
+    assert parse_snotel_timestamp("2026-07-15") == datetime(2026, 7, 15, 8, 0, tzinfo=timezone.utc)
+    assert parse_snotel_timestamp("2026-01-15") == datetime(2026, 1, 15, 8, 0, tzinfo=timezone.utc)
+
+
+def test_summarize_observations_daily_deltas_and_outliers() -> None:
+    triplet = "352:WA:SNTL"
+    observations = [
+        # Day -3
+        _obs(triplet, "SNWD", "2026-02-18", 30.0),
+        _obs(triplet, "WTEQ", "2026-02-18", 10.0),
+        _obs(triplet, "PREC", "2026-02-18", 20.0),
+        # Day -2
+        _obs(triplet, "SNWD", "2026-02-19", 34.0),
+        _obs(triplet, "WTEQ", "2026-02-19", 11.2),
+        _obs(triplet, "PREC", "2026-02-19", 21.5),
+        # Day -1
+        _obs(triplet, "SNWD", "2026-02-20", 38.0),
+        _obs(triplet, "WTEQ", "2026-02-20", 12.0),
+        _obs(triplet, "PREC", "2026-02-20", 22.0),
+        # Day 0 (with an outlier TOBS that must be ignored in favor of valid reading)
+        _obs(triplet, "SNWD", "2026-02-21", 41.5),
+        _obs(triplet, "WTEQ", "2026-02-21", 12.8),
+        _obs(triplet, "PREC", "2026-02-21", 22.9),
+        _obs(triplet, "TOBS", "2026-02-20", 27.4),
+        _obs(triplet, "TOBS", "2026-02-21", -999.0),
+        _obs(triplet, "TMAX", "2026-02-21", 34.2),
+        _obs(triplet, "TMIN", "2026-02-21", 19.8),
+    ]
+
+    summary = summarize_observations(triplet, observations, duration=Duration.DAILY)
+    assert summary.station_triplet == triplet
+    assert summary.duration is Duration.DAILY
+    assert summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
+    assert summary.snwd_in == 41.5
+    assert summary.wteq_in == 12.8
+    assert summary.tobs_f == 27.4  # outlier -999.0 skipped
+    assert summary.tmax_f == 34.2
+    assert summary.tmin_f == 19.8
+    assert summary.prec_in == 22.9
+    assert summary.water_year_precip_in == 22.9
+    assert summary.deltas.snwd_24h_in == 3.5
+    assert summary.deltas.snwd_48h_in == 7.5
+    assert summary.deltas.snwd_72h_in == 11.5
+    assert summary.deltas.wteq_24h_in == 0.8
+    assert summary.deltas.prec_24h_in == 0.9
+    assert summary.deltas.prec_48h_in == 1.4
+    assert summary.deltas.prec_72h_in == 2.9
+    assert summary.historical_comparison is None
+
+
+def test_store_get_summary_daily_and_hourly_with_midnight_preference(tmp_path: Path) -> None:
+    async def _run() -> None:
+        db_path = tmp_path / "blewett.sqlite"
+        triplet = "352:WA:SNTL"
+        store = SnotelSQLiteStore(db_path)
+        await store.initialize()
+
+        daily_obs = [
+            # Prior years around Feb 21 (±3 days): 2022, 2023, 2024, 2025
+            _obs(triplet, "SNWD", "2022-02-20", 20.0),
+            _obs(triplet, "SNWD", "2022-02-21", 22.0),  # 2022 median = 21.0
+            _obs(triplet, "WTEQ", "2022-02-21", 6.0),
+            _obs(triplet, "SNWD", "2023-02-21", 30.0),
+            _obs(triplet, "WTEQ", "2023-02-21", 9.0),
+            _obs(triplet, "SNWD", "2024-02-22", 40.0),
+            _obs(triplet, "WTEQ", "2024-02-22", 12.0),
+            _obs(triplet, "SNWD", "2025-02-19", 50.0),
+            _obs(triplet, "WTEQ", "2025-02-19", 15.0),
+            # Outlier in prior year must be ignored
+            _obs(triplet, "SNWD", "2025-02-21", 9999.0),
+            # Out-of-window date in prior year must be excluded
+            _obs(triplet, "SNWD", "2021-03-10", 100.0),
+            # Current year 2026 (excluded from historical baseline)
+            _obs(triplet, "SNWD", "2026-02-20", 36.0),
+            _obs(triplet, "SNWD", "2026-02-21", 40.0),
+            _obs(triplet, "WTEQ", "2026-02-20", 11.5),
+            _obs(triplet, "WTEQ", "2026-02-21", 12.0),
+            _obs(triplet, "TOBS", "2026-02-21", 28.0),
+            _obs(triplet, "PREC", "2026-02-20", 19.0),
+            _obs(triplet, "PREC", "2026-02-21", 19.6),
+        ]
+        await store.upsert_observations(daily_obs)
+
+        # Store HOURLY rows including both midnight (00:00 PST scrubbed) and midday (noisy) readings.
+        hourly_obs = [
+            _obs(triplet, "SNWD", "2025-07-15 00:00", 10.0, duration=Duration.HOURLY),
+            _obs(triplet, "SNWD", "2025-07-15 12:00", 18.0, duration=Duration.HOURLY),
+            _obs(triplet, "SNWD", "2026-07-14 06:00", 4.0, duration=Duration.HOURLY),
+            _obs(triplet, "SNWD", "2026-07-15 06:00", 2.0, duration=Duration.HOURLY),
+            _obs(triplet, "TOBS", "2026-07-15 06:00", 62.5, duration=Duration.HOURLY),
+        ]
+        await store.upsert_observations(hourly_obs)
+
+        daily_summary = await store.get_summary(triplet)  # defaults to DAILY
+        assert daily_summary.duration is Duration.DAILY
+        assert daily_summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
+        assert daily_summary.snwd_in == 40.0
+        assert daily_summary.deltas.snwd_24h_in == 4.0
+        assert daily_summary.deltas.prec_24h_in == 0.6
+
+        hist = daily_summary.historical_comparison
+        assert hist is not None
+        assert hist.target_month_day == "02-21"
+        assert hist.snwd is not None
+        # Prior years per-year medians: [21.0, 30.0, 40.0, 50.0] -> median = 35.0
+        assert hist.snwd.sample_years == 4
+        assert hist.snwd.median == 35.0
+        assert hist.snwd.min == 21.0
+        assert hist.snwd.max == 50.0
+        assert hist.snwd.percent_of_median == 114.3
+        assert hist.snwd.percentile == 62.5
+
+        hourly_summary = await store.get_summary(triplet, duration=Duration.HOURLY)
+        assert hourly_summary.duration is Duration.HOURLY
+        # Fixed PST in July: 06:00 PST -> 14:00:00Z
+        assert hourly_summary.observed_at == datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
+        assert hourly_summary.snwd_in == 2.0
+        assert hourly_summary.tobs_f == 62.5
+        assert hourly_summary.deltas.snwd_24h_in == -2.0
+        assert hourly_summary.historical_comparison is not None
+        assert hourly_summary.historical_comparison.snwd is not None
+        assert hourly_summary.historical_comparison.snwd.sample_years == 1
+        # Prefers the 00:00 PST midnight reading (10.0) over midday (18.0)
+        assert hourly_summary.historical_comparison.snwd.median == 10.0
+
+    asyncio.run(_run())
+
+
+def test_summarize_snotel_live_stateless() -> None:
+    async def _run() -> None:
+        triplet = "352:WA:SNTL"
+        requested_paths: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requested_paths.append(request.url.path)
+            csv_text = "\n".join(
+                [
+                    "# comment",
+                    "Date,PREC,PREC QC,PREC QA,SNWD,SNWD QC,SNWD QA,TMAX,TMAX QC,TMAX QA,TMIN,TMIN QC,TMIN QA,TOBS,TOBS QC,TOBS QA,WTEQ,WTEQ QC,WTEQ QA",
+                    "2026-02-20,21.0,V,R,35.0,V,R,31.5,V,R,18.0,V,R,24.0,V,R,11.0,V,R",
+                    "2026-02-21,21.8,V,R,38.0,V,R,33.4,V,R,20.2,V,R,26.5,V,R,11.6,V,R",
+                ]
+            )
+            return httpx.Response(200, content=csv_text.encode("utf-8"))
+
+        async_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            base_url="https://example.test",
+        )
+        awdb = AWDBClient("(example.com, dev@example.com)", client=async_client, base_url="https://example.test")
+        summary = await summarize_snotel_live(
+            awdb,
+            triplet,
+            now_utc=datetime(2026, 2, 21, 18, 0, tzinfo=timezone.utc),
+        )
+        await async_client.aclose()
+
+        assert len(requested_paths) == 1
+        assert "/daily/352:WA:SNTL/2026-02-16,2026-02-21/" in requested_paths[0]
+        assert summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
+        assert summary.snwd_in == 38.0
+        assert summary.wteq_in == 11.6
+        assert summary.tobs_f == 26.5
+        assert summary.tmax_f == 33.4
+        assert summary.tmin_f == 20.2
+        assert summary.deltas.snwd_24h_in == 3.0
+        assert summary.deltas.prec_24h_in == 0.8
+        assert summary.historical_comparison is None
+
+    asyncio.run(_run())
+
+
+def test_update_hourly_history_uses_earliest_watermark_across_elements(tmp_path: Path, monkeypatch) -> None:
+    import snotel.sync as sync_mod
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = cls(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(sync_mod, "datetime", _FrozenDateTime)
+
+    async def _run() -> None:
+        db_path = tmp_path / "watermark.sqlite"
+        triplet = "352:WA:SNTL"
+        store = SnotelSQLiteStore(db_path)
+        await store.initialize()
+
+        # Element 0 (WTEQ) is ahead at Dec 23 05:00 PST; Element 1 (SNWD) lags at Dec 21 10:00 PST.
+        await store.upsert_observations(
+            [
+                _obs(triplet, "WTEQ", "2026-12-23 05:00", 12.0, duration=Duration.HOURLY),
+                _obs(triplet, "SNWD", "2026-12-21 10:00", 30.0, duration=Duration.HOURLY),
+            ]
+        )
+
+        requested_ranges: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requested_ranges.append(request.url.path.split("/")[-2])
+            csv_text = "# comment\n2026-12-23 06:00,32.0,V,R,12.2,V,R\n"
+            return httpx.Response(200, content=csv_text.encode("utf-8"))
+
+        async_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            base_url="https://example.test",
+        )
+        awdb = AWDBClient("(example.com, dev@example.com)", client=async_client, base_url="https://example.test")
+
+        await update_hourly_history(
+            db_path=db_path,
+            station_triplet=triplet,
+            user_agent="(example.com, dev@example.com)",
+            elements=["WTEQ", "SNWD"],
+            progress=False,
+            awdb_client=awdb,
+        )
+        await async_client.aclose()
+
+        # Must start from Dec 21 (SNWD's lagging watermark), not Dec 23 (WTEQ's watermark).
+        assert requested_ranges == ["2026-12-21,2026-12-23"]
+
+    asyncio.run(_run())
+
+
+def test_replace_and_update_daily_history(tmp_path: Path, monkeypatch) -> None:
+    import snotel.sync as sync_mod
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = cls(2026, 2, 22, 12, 0, tzinfo=timezone.utc)
+            return base.astimezone(tz) if tz is not None else base.replace(tzinfo=None)
+
+    monkeypatch.setattr(sync_mod, "datetime", _FrozenDateTime)
+
+    async def _run() -> None:
+        db_path = tmp_path / "daily_sync.sqlite"
+        triplet = "352:WA:SNTL"
+        requested_paths: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requested_paths.append(request.url.path)
+            if request.url.path == "/services/v1/stations":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "stationTriplet": triplet,
+                            "stationElements": [
+                                {"elementCode": "SNWD", "durationName": "DAILY", "beginDate": "2026-02-20"},
+                                {"elementCode": "WTEQ", "durationName": "DAILY", "beginDate": "2026-02-20"},
+                            ],
+                        }
+                    ],
+                )
+            date_range = request.url.path.split("/")[-2]
+            if date_range == "2026-02-20,2026-02-22":
+                csv_text = "# comment\n2026-02-20,30.0,V,R,10.0,V,R\n2026-02-21,32.0,V,R,10.5,V,R\n"
+            else:
+                csv_text = "# comment\n2026-02-22,35.0,V,R,11.1,V,R\n"
+            return httpx.Response(200, content=csv_text.encode("utf-8"))
+
+        async_client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler),
+            base_url="https://example.test",
+        )
+        awdb = AWDBClient("(example.com, dev@example.com)", client=async_client, base_url="https://example.test")
+
+        replaced = await replace_history(
+            db_path=db_path,
+            station_triplet=triplet,
+            user_agent="(example.com, dev@example.com)",
+            elements=["SNWD", "WTEQ"],
+            progress=False,
+            awdb_client=awdb,
+        )
+        assert replaced == 2
+
+        updated = await update_history(
+            db_path=db_path,
+            station_triplet=triplet,
+            user_agent="(example.com, dev@example.com)",
+            elements=["SNWD", "WTEQ"],
+            progress=False,
+            awdb_client=awdb,
+        )
+        assert updated == 1
+        await async_client.aclose()
+
+        store = SnotelSQLiteStore(db_path)
+        summary = await store.get_summary(triplet, duration=Duration.DAILY)
+        assert summary.observed_at == datetime(2026, 2, 22, 8, 0, tzinfo=timezone.utc)
+        assert summary.snwd_in == 35.0
+        assert summary.deltas.snwd_24h_in == 3.0
+        assert summary.deltas.snwd_48h_in == 5.0
+
+    asyncio.run(_run())
+
+
+def test_qc_flags_s_and_r_filtered_in_summary_and_null_outliers(tmp_path: Path) -> None:
+    async def _run() -> None:
+        triplet = "352:WA:SNTL"
+        db_path = tmp_path / "qc_filter.sqlite"
+        store = SnotelSQLiteStore(db_path)
+        await store.initialize()
+
+        obs = [
+            _obs(triplet, "SNWD", "2026-02-20", 30.0, qc_flag="V"),
+            _obs(triplet, "SNWD", "2026-02-21", 95.0, qc_flag="S"),  # suspect -> ignored
+            _obs(triplet, "WTEQ", "2026-02-20", 10.0, qc_flag="E"),  # edited -> kept
+            _obs(triplet, "WTEQ", "2026-02-21", 40.0, qc_flag="R"),  # rejected -> ignored
+        ]
+        # Stateless summary filters S/R
+        stateless = summarize_observations(triplet, obs, duration=Duration.DAILY)
+        assert stateless.snwd_in == 30.0
+        assert stateless.wteq_in == 10.0
+
+        # SQLite summary filters S/R before outlier cleanup
+        await store.upsert_observations(obs)
+        db_summary = await store.get_summary(triplet, duration=Duration.DAILY)
+        assert db_summary.snwd_in == 30.0
+        assert db_summary.wteq_in == 10.0
+
+        # null_outliers nulls S/R rows in SQLite
+        nulled = await store.null_outliers(station_triplet=triplet, duration="DAILY", columns=["snwd", "wteq"])
+        assert nulled == {"snwd": 1, "wteq": 1}
+
+    asyncio.run(_run())

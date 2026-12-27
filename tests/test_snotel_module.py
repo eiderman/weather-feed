@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -112,19 +113,19 @@ def test_download_historical_and_update_current_async(tmp_path: Path) -> None:
                 (triplet,),
             ).fetchone()
             assert max_row is not None
-            assert max_row[0] == "2026-02-23"
+            assert max_row[0] == "2026-02-23T08:00:00Z"
             typed_row = conn.execute(
                 """
                 SELECT duration, start_date, end_date, wteq, qc_flags_json, qa_flags_json, extras_json
                 FROM snotel_observations
                 WHERE station_triplet = ? AND start_date = ? AND end_date = ?
                 """,
-                (triplet, "2026-02-23", "2026-02-23"),
+                (triplet, "2026-02-23T08:00:00Z", "2026-02-23T08:00:00Z"),
             ).fetchone()
             assert typed_row is not None
             assert typed_row[0] == "DAILY"
-            assert typed_row[1] == "2026-02-23"
-            assert typed_row[2] == "2026-02-23"
+            assert typed_row[1] == "2026-02-23T08:00:00Z"
+            assert typed_row[2] == "2026-02-23T08:00:00Z"
             assert typed_row[3] == 13.4
             assert json.loads(typed_row[4]) == {"WTEQ": "V"}
             assert json.loads(typed_row[5]) == {"WTEQ": "P"}
@@ -183,7 +184,7 @@ def test_multiple_elements_share_same_row_async(tmp_path: Path) -> None:
                 """
                 SELECT wteq, snwd, qc_flags_json, qa_flags_json
                 FROM snotel_observations
-                WHERE station_triplet = ? AND start_date = '2026-02-21' AND end_date = '2026-02-21'
+                WHERE station_triplet = ? AND start_date = '2026-02-21T08:00:00Z' AND end_date = '2026-02-21T08:00:00Z'
                 """,
                 (triplet,),
             ).fetchone()
@@ -207,8 +208,8 @@ def test_hourly_date_only_defaults_to_midnight_local() -> None:
         ordinal=1,
     )
     assert len(observations) == 1
-    assert observations[0].start_date == "1980-01-01 00:00"
-    assert observations[0].end_date == "1980-01-01 00:00"
+    assert observations[0].start_date == datetime(1980, 1, 1, 8, 0, tzinfo=timezone.utc)
+    assert observations[0].end_date == datetime(1980, 1, 1, 8, 0, tzinfo=timezone.utc)
 
 
 def _freeze_sync_now(monkeypatch, year: int, month: int, day: int) -> None:
@@ -262,7 +263,7 @@ def test_update_hourly_history_fetches_same_day_updates(tmp_path: Path, monkeypa
         assert len(requested_paths) == 1
         assert f"{today},{today}" in requested_paths[0]
         assert requested_paths[0].endswith("WTEQ::value,WTEQ::qcFlag,WTEQ::qaFlag")
-        assert await store.get_latest_timestamp(triplet, "WTEQ") == f"{today} 02:00"
+        assert await store.get_latest_timestamp(triplet, "WTEQ") == datetime(2026, 12, 23, 10, 0, tzinfo=timezone.utc)
 
     asyncio.run(_run())
 
@@ -385,7 +386,7 @@ def test_update_hourly_history_respects_chunk_size(tmp_path: Path, monkeypatch) 
                 FROM snotel_observations
                 WHERE station_triplet = ? AND duration = 'HOURLY' AND end_date = ?
                 """,
-                (triplet, f"{today} 02:00"),
+                (triplet, f"{today}T10:00:00Z"),
             ).fetchone()
         assert row is not None
         assert row[:3] == (4.5, 12.0, 32.0)
@@ -477,10 +478,10 @@ def test_replace_hourly_history_respects_chunk_size_and_concurrency(tmp_path: Pa
                 (triplet,),
             ).fetchall()
         assert rows == [
-            ("2025-06-15 08:00", 4.0, 10.0, 25.0),
-            ("2026-06-15 08:00", 4.0, 10.0, 25.0),
+            ("2025-06-15T16:00:00Z", 4.0, 10.0, 25.0),
+            ("2026-06-15T16:00:00Z", 4.0, 10.0, 25.0),
         ]
         for code in ("SNWD", "TOBS", "WTEQ"):
-            assert await store.get_latest_timestamp(triplet, code) == "2026-06-15 08:00"
+            assert await store.get_latest_timestamp(triplet, code) == datetime(2026, 6, 15, 16, 0, tzinfo=timezone.utc)
 
     asyncio.run(_run())

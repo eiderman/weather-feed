@@ -20,7 +20,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["weatherstation_nws*", "snotel*"]
+include = ["weatherstation_nws*", "snotel*", "weatherstation*"]
 
 [tool.pytest.ini_options]
 addopts = "-q"
