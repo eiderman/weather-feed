@@ -1,31 +1,84 @@
-# weatherstation-nws
+# WeatherStation
 
-Async typed Python client for the National Weather Service API (`api.weather.gov`).
+Async Python weather aggregator and data-source clients for mountain weather, snowpack, border-zone alerts, air quality, and night-sky opportunities (configured via location JSON, with Old Blewett Pass, WA as the reference site).
 
-## Install
+## Packages
+
+- `weatherstation/` — Unified aggregator (`collect`), synthetic alerts (`alerts`), NWS multi-zone fusion (`nws_fusion`), CWOP helper (`cwop`), versioned Pydantic schema (`schema`), and overlap-safe Git publisher (`publish`).
+- `weatherstation_nws/` — Async typed NOAA/NWS (`api.weather.gov`) client.
+- `open_meteo/` — Async Open-Meteo Forecast (with optional elevation override) and Air Quality client.
+- `snotel/` — Async USDA NRCS AWDB / Report Generator client and local SQLite historical sync/summary helpers.
+- `astronomy/` — NOAA SWPC aurora client, local twilight/moon windows (`astral`), and meteor shower catalog.
+- `weatherstation_units/` — Zero-dependency canonical metric typed units (`°C`, `m`, `mm`, `m/s`, `hPa`).
+
+## Installation
+
+Requires **Python 3.10+**.
+
+### Using `uv` (recommended)
 
 ```bash
-pip install -e .
+git clone https://github.com/<you>/WeatherStation.git
+cd WeatherStation
+uv venv .venv --python 3.12
+uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
-## Features
+### Using `pip` + `venv`
 
-- Async-first API (`httpx.AsyncClient`)
-- Typed Pydantic models in `weatherstation_nws.models`
-- In-memory GET caching with configurable TTL
-- Coverage for points, forecasts, alerts, zones, stations, and products
-- Model fetch helpers (for example `PointReference.fetch_forecast(client)`)
-- Alert filtering uses plain method parameters (no query wrapper object)
+```bash
+git clone https://github.com/<you>/WeatherStation.git
+cd WeatherStation
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
 
-## Return Shapes
+*(Omit `[dev]` if you only need runtime dependencies without `pytest`.)*
 
-- `get_alerts(...)` returns `list[Alert]`.
-- `get_active_alerts(...)` returns `list[Alert]`.
-- `get_zones(...)` returns `list[Zone]`.
-- `get_stations(...)` and `get_stations_from_url(...)` return `list[Station]`.
-- `get_products(...)` and `get_products_by_type(...)` return `list[ProductSummary]`.
+## Configuration & Usage
 
-## Example
+1. Copy the example environment file and set your required NWS `User-Agent` contact string:
+
+   ```bash
+   cp deploy/.env.example deploy/.env
+   # Edit deploy/.env and set NWS_USER_AGENT=(your-app-name, you@example.com)
+   ```
+
+2. Collect a deterministic static JSON snapshot locally:
+
+   ```bash
+   set -a && source deploy/.env && set +a
+   .venv/bin/python -m weatherstation.collect \
+     --config sites/old_blewett_pass.json \
+     --out data/weather.json
+   ```
+
+3. Run the overlap-safe publisher (atomic write + optional Git commit/push to a dedicated public GitHub Pages repo):
+
+   ```bash
+   # Dry run (collects live data without writing files or touching Git)
+   .venv/bin/python -m weatherstation.publish --dry-run
+
+   # Write atomically, commit only weather.json, and push
+   .venv/bin/python -m weatherstation.publish --push
+   ```
+
+## Raspberry Pi Deployment
+
+For Raspberry Pi Zero 2 W setup (64-bit OS, lean `DAILY` SNOTEL SQLite history bootstrap, SSH deploy key for a dedicated public GitHub Pages repo, and hourly `systemd` timer or `cron`), see [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md).
+
+## Running Tests
+
+All unit tests run offline against mocked transports and temporary SQLite/Git directories:
+
+```bash
+uv run --offline --isolated --with-editable . --with pytest pytest -v
+# or inside an activated venv:
+pytest -v
+```
+
+## NWS Client Example
 
 ```python
 import asyncio
@@ -39,45 +92,15 @@ async def main() -> None:
         forecast = await point.fetch_forecast(client)
         print(forecast.periods[0].name)
 
-        zones = await client.get_zones(zone_type="forecast", area="KS")
-        print(len(zones))
-
-        stations = await point.fetch_stations(client)
-        print(len(stations))
-
-        products = await client.get_products(location="TOP", limit=5)
-        print(len(products))
+        alerts = await client.get_active_alerts(zone="WAZ523")
+        print(len(alerts))
 
 
 asyncio.run(main())
 ```
 
-## Real API Examples
+## Examples & Verification
 
-- `examples/fetch_zone_forecast.py`
-- `examples/fetch_point_forecast.py`
-- `examples/fetch_fire_zone_forecast.py`
-- `examples/write_weather_snapshot.py`
-
-## Snapshot Script
-
-`examples/write_weather_snapshot.py` builds a single consolidated JSON report for:
-
-- Alerts for zones `WAZ696`, `WAZ522`, and `WAZ048`
-- Point forecast for `lat=47.35563332176082`, `lon=-120.68000793457033`
-- Zone-enriched snow/wind context merged into each point forecast period using `zone_`-prefixed fields
-- Time-overlap alert tagging per forecast period via deduped `alert_events`
-
-Output file defaults to `weather_snapshot.json`.
-
-## Verification
-
-- End-to-end verification instructions live in `VERIFICATION.md`.
-- Includes machine-checkable validation commands for snapshot structure and parsing rules.
-
-## Notes
-
-- The NWS API requires a `User-Agent` header that identifies your app.
-- Typical flow is to resolve lat/lon with `/points/{lat},{lon}` and then call the forecast endpoints.
-- Fire zones (for example `WAZ696`) may not expose `/zones/fire/{zone}/forecast`; the fire-zone example handles this gracefully.
-- Documentation: https://www.weather.gov/documentation/services-web-api
+- Standalone API scripts live in `examples/` (`fetch_open_meteo.py`, `fetch_cwop.py`, `fetch_aurora_astro.py`, `fetch_zone_forecast.py`, `fetch_point_forecast.py`, `populate_snotel_history.py`, `query_snotel_sql.py`).
+- End-to-end verification checks live in [VERIFICATION.md](VERIFICATION.md).
+- NWS API docs: https://www.weather.gov/documentation/services-web-api
