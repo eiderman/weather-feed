@@ -123,6 +123,9 @@ class MeteorShowerEvent:
     moon_interference: MoonInterference
     viewing_note: str
     details_url: str
+    peak_utc: datetime | None = None
+    peak_duration_hours: float = 24.0
+    peak_overlaps_darkness: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)

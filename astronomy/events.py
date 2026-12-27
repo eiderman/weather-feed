@@ -15,7 +15,7 @@ import httpx
 from astral.moon import phase as astral_moon_phase
 
 from .celestial import moon_illumination_from_phase
-from .models import MeteorShowerEvent, MeteorShowerStatus, MoonInterference
+from .models import DarknessWindow, MeteorShowerEvent, MeteorShowerStatus, MoonInterference
 
 DEFAULT_METEOR_SHOWER_CATALOG_URL = "https://meteorshowercal.com/api/v1/showers"
 DEFAULT_METEOR_CACHE_MAX_AGE_DAYS = 30
@@ -37,6 +37,7 @@ class MeteorShowerCatalogEntry:
     peak_month: int | None = None
     peak_day: int | None = None
     solar_longitude_peak: float | None = None
+    peak_duration_hours: float = 24.0
     viewing_note: str = ""
 
 
@@ -51,8 +52,9 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=1,
         peak_day=3,
         solar_longitude_peak=283.15,
+        peak_duration_hours=6.0,
         zhr=120,
-        viewing_note="Sharp, brief peak; best after midnight toward the northeast.",
+        viewing_note="Sharp, brief peak (~6h); best after midnight toward the northeast.",
         details_url="https://www.imo.net/resources/calendar/#qua",
     ),
     MeteorShowerCatalogEntry(
@@ -65,6 +67,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=4,
         peak_day=22,
         solar_longitude_peak=32.32,
+        peak_duration_hours=12.0,
         zhr=18,
         viewing_note="Fast, bright meteors with occasional fireballs; best after midnight.",
         details_url="https://www.imo.net/resources/calendar/#lyr",
@@ -79,6 +82,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=5,
         peak_day=6,
         solar_longitude_peak=45.5,
+        peak_duration_hours=48.0,
         zhr=50,
         viewing_note="Low radiant at 47°N; best in the pre-dawn hours toward the southeast.",
         details_url="https://www.imo.net/resources/calendar/#eta",
@@ -93,6 +97,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=7,
         peak_day=30,
         solar_longitude_peak=127.0,
+        peak_duration_hours=48.0,
         zhr=25,
         viewing_note="Faint meteors from a low southern radiant; overlaps early Perseids.",
         details_url="https://www.imo.net/resources/calendar/#sda",
@@ -107,6 +112,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=8,
         peak_day=12,
         solar_longitude_peak=140.0,
+        peak_duration_hours=24.0,
         zhr=100,
         viewing_note="Prime summer Northern Hemisphere shower; strong after midnight.",
         details_url="https://www.imo.net/resources/calendar/#per",
@@ -121,8 +127,9 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=10,
         peak_day=8,
         solar_longitude_peak=195.4,
+        peak_duration_hours=4.0,
         zhr=10,
-        viewing_note="Slow meteors best viewed in the early evening right after dusk.",
+        viewing_note="Slow meteors with a brief peak; best in the early evening right after dusk.",
         details_url="https://www.imo.net/resources/calendar/#dra",
     ),
     MeteorShowerCatalogEntry(
@@ -135,6 +142,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=10,
         peak_day=21,
         solar_longitude_peak=208.0,
+        peak_duration_hours=24.0,
         zhr=20,
         viewing_note="Fast meteors from Halley's Comet; best after midnight.",
         details_url="https://www.imo.net/resources/calendar/#ori",
@@ -149,6 +157,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=11,
         peak_day=5,
         solar_longitude_peak=223.0,
+        peak_duration_hours=120.0,
         zhr=10,
         viewing_note="Broad, low-rate shower notable for slow, bright fireballs.",
         details_url="https://www.imo.net/resources/calendar/#sta",
@@ -163,6 +172,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=11,
         peak_day=17,
         solar_longitude_peak=235.27,
+        peak_duration_hours=12.0,
         zhr=15,
         viewing_note="Very fast meteors; best between midnight and dawn.",
         details_url="https://www.imo.net/resources/calendar/#leo",
@@ -177,6 +187,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=12,
         peak_day=13,
         solar_longitude_peak=262.2,
+        peak_duration_hours=24.0,
         zhr=120,
         viewing_note="Most reliable annual shower; active from mid-evening through dawn.",
         details_url="https://www.imo.net/resources/calendar/#gem",
@@ -191,6 +202,7 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
         peak_month=12,
         peak_day=22,
         solar_longitude_peak=270.7,
+        peak_duration_hours=12.0,
         zhr=10,
         viewing_note="Circumpolar radiant at 47°N; modest winter rates near solstice.",
         details_url="https://www.imo.net/resources/calendar/#urs",
@@ -198,6 +210,9 @@ METEOR_SHOWER_CATALOG: tuple[MeteorShowerCatalogEntry, ...] = (
 )
 
 _BUILTIN_NOTES_BY_CODE: dict[str, str] = {entry.code: entry.viewing_note for entry in METEOR_SHOWER_CATALOG}
+_BUILTIN_PEAK_DURATION_BY_CODE: dict[str, float] = {
+    entry.code: entry.peak_duration_hours for entry in METEOR_SHOWER_CATALOG
+}
 
 
 def sun_ecliptic_longitude(dt: datetime) -> float:
@@ -281,6 +296,7 @@ def parse_remote_shower_catalog(payload: Any) -> tuple[MeteorShowerCatalogEntry,
                 zhr=zhr,
                 details_url=url,
                 solar_longitude_peak=sol_peak,
+                peak_duration_hours=_BUILTIN_PEAK_DURATION_BY_CODE.get(code, 24.0),
                 viewing_note=note,
             )
         )
@@ -390,11 +406,30 @@ def classify_moon_interference(illumination_pct: float) -> MoonInterference:
     return "high"
 
 
-def _instantiate_window(entry: MeteorShowerCatalogEntry, peak_year: int) -> tuple[date, date, date]:
-    """Resolve (active_start, peak_date, active_end) for a shower peaking in peak_year."""
+def peak_overlaps_darkness(
+    peak_utc: datetime | None,
+    peak_duration_hours: float,
+    darkness_window: DarknessWindow | None,
+) -> bool | None:
+    """Return True if [peak_utc - duration/2, peak_utc + duration/2] overlaps darkness_window."""
+    if peak_utc is None or darkness_window is None:
+        return None
+    half = timedelta(hours=max(0.0, peak_duration_hours) / 2.0)
+    peak_start = peak_utc - half
+    peak_end = peak_utc + half
+    return peak_start <= darkness_window.end and peak_end >= darkness_window.start
+
+
+def _instantiate_window(
+    entry: MeteorShowerCatalogEntry,
+    peak_year: int,
+) -> tuple[date, date, date, datetime | None]:
+    """Resolve (active_start, peak_date, active_end, peak_utc) for a shower peaking in peak_year."""
     if entry.solar_longitude_peak is not None:
-        peak_date = solar_longitude_to_utc(entry.solar_longitude_peak, peak_year).date()
+        peak_utc: datetime | None = solar_longitude_to_utc(entry.solar_longitude_peak, peak_year)
+        peak_date = peak_utc.date()
     elif entry.peak_month is not None and entry.peak_day is not None:
+        peak_utc = None
         peak_date = date(peak_year, entry.peak_month, entry.peak_day)
     else:
         raise ValueError(f"Shower {entry.code} has neither solar_longitude_peak nor peak_month/peak_day")
@@ -405,6 +440,7 @@ def _instantiate_window(entry: MeteorShowerCatalogEntry, peak_year: int) -> tupl
         date(start_year, entry.start_month, entry.start_day),
         peak_date,
         date(end_year, entry.end_month, entry.end_day),
+        peak_utc,
     )
 
 
@@ -414,6 +450,7 @@ def get_meteor_showers(
     upcoming_days: int = 14,
     peak_window_days: int = 2,
     catalog: tuple[MeteorShowerCatalogEntry, ...] | None = None,
+    darkness_window: DarknessWindow | None = None,
 ) -> tuple[MeteorShowerEvent, ...]:
     """Return active and upcoming major Northern Hemisphere meteor showers."""
     if upcoming_days < 0:
@@ -428,7 +465,7 @@ def get_meteor_showers(
     for entry in entries:
         # Check current year and adjacent year for year-boundary showers (e.g., Quadrantids).
         for candidate_year in (reference_date.year, reference_date.year + 1):
-            active_start, peak_date, active_end = _instantiate_window(entry, candidate_year)
+            active_start, peak_date, active_end, peak_utc = _instantiate_window(entry, candidate_year)
             is_active = active_start <= reference_date <= active_end
             days_to_start = (active_start - reference_date).days
             days_to_peak = (peak_date - reference_date).days
@@ -458,6 +495,13 @@ def get_meteor_showers(
                     active_start=active_start,
                     active_end=active_end,
                     peak_date=peak_date,
+                    peak_utc=peak_utc,
+                    peak_duration_hours=entry.peak_duration_hours,
+                    peak_overlaps_darkness=peak_overlaps_darkness(
+                        peak_utc,
+                        entry.peak_duration_hours,
+                        darkness_window,
+                    ),
                     zhr=entry.zhr,
                     status=status,
                     days_to_peak=days_to_peak,

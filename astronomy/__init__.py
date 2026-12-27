@@ -17,6 +17,7 @@ from .events import (
     get_meteor_showers,
     load_meteor_shower_catalog,
     parse_remote_shower_catalog,
+    peak_overlaps_darkness,
     solar_longitude_to_utc,
     sun_ecliptic_longitude,
 )
@@ -79,6 +80,7 @@ async def fetch_astronomy_snapshot(
         sun_moon.local_date,
         upcoming_days=upcoming_shower_days,
         catalog=catalog,
+        darkness_window=sun_moon.darkness_window,
     )
 
     if swpc_client is not None:
@@ -137,6 +139,7 @@ __all__ = [
     "parse_remote_shower_catalog",
     "parse_solar_wind",
     "parse_swpc_timestamp",
+    "peak_overlaps_darkness",
     "solar_longitude_to_utc",
     "sun_ecliptic_longitude",
 ]

@@ -85,9 +85,13 @@ async def _run(args: argparse.Namespace) -> None:
         print("None active or upcoming within 14 days.")
     else:
         for shower in snapshot.meteor_showers:
+            peak_str = _fmt_local(shower.peak_utc, tz) if shower.peak_utc is not None else shower.peak_date.isoformat()
+            dark_str = ""
+            if shower.peak_overlaps_darkness is not None:
+                dark_str = f" peak_in_darkness={shower.peak_overlaps_darkness}"
             print(
                 f"  - {shower.name} ({shower.code}) [{shower.status}] "
-                f"peak={shower.peak_date.isoformat()} (ZHR ~{shower.zhr}) "
+                f"peak={peak_str} (±{shower.peak_duration_hours / 2:.0f}h{dark_str}) (ZHR ~{shower.zhr}) "
                 f"moon={shower.moon_illumination_pct:.0f}% ({shower.moon_interference}) "
                 f"-> {shower.details_url}"
             )

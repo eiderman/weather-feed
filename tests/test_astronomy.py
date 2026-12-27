@@ -428,6 +428,50 @@ def test_solar_longitude_to_utc_dates() -> None:
     assert solar_longitude_to_utc(262.2, 2026).date() == date(2026, 12, 14)
 
 
+def test_meteor_peak_darkness_overlap_sharp_vs_broad() -> None:
+    # 2027 Quadrantids peak at 2027-01-03 18:37 UTC (10:37 AM PST) with a sharp 6h window (±3h),
+    # so the core peak occurs in daylight at Blewett Pass and misses both adjacent dark windows.
+    jan3_sun = compute_sun_moon(
+        BLEWETT_LAT,
+        BLEWETT_LON,
+        elevation=BLEWETT_ELEV,
+        tz_name="America/Los_Angeles",
+        target_date=date(2027, 1, 3),
+    )
+    jan3_showers = get_meteor_showers(date(2027, 1, 3), darkness_window=jan3_sun.darkness_window)
+    qua = next(s for s in jan3_showers if s.code == "QUA")
+    assert qua.peak_utc is not None
+    assert qua.peak_duration_hours == 6.0
+    assert qua.peak_overlaps_darkness is False
+
+    # 2026 Perseids peak at 2026-08-12 16:53 UTC (09:53 PDT) with a 24h window (±12h),
+    # which overlaps the dark window on the night of Aug 11-12 at Blewett Pass.
+    aug11_sun = compute_sun_moon(
+        BLEWETT_LAT,
+        BLEWETT_LON,
+        elevation=BLEWETT_ELEV,
+        tz_name="America/Los_Angeles",
+        target_date=date(2026, 8, 11),
+    )
+    aug11_showers = get_meteor_showers(date(2026, 8, 11), darkness_window=aug11_sun.darkness_window)
+    per = next(s for s in aug11_showers if s.code == "PER")
+    assert per.peak_utc is not None
+    assert per.peak_duration_hours == 24.0
+    assert per.peak_overlaps_darkness is True
+
+    # 2026 Geminids peak at 2026-12-14 04:57 UTC (20:57 PST on Dec 13) — squarely inside Dec 13-14 darkness.
+    dec13_sun = compute_sun_moon(
+        BLEWETT_LAT,
+        BLEWETT_LON,
+        elevation=BLEWETT_ELEV,
+        tz_name="America/Los_Angeles",
+        target_date=date(2026, 12, 13),
+    )
+    dec13_showers = get_meteor_showers(date(2026, 12, 13), darkness_window=dec13_sun.darkness_window)
+    gem = next(s for s in dec13_showers if s.code == "GEM")
+    assert gem.peak_overlaps_darkness is True
+
+
 def test_meteor_catalog_monthly_cache_and_fallback(tmp_path) -> None:
     remote_payload = {
         "showers": [
