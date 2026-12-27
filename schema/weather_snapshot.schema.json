@@ -1406,8 +1406,16 @@
           "title": "Cwop Station Id"
         },
         "elevation": {
-          "title": "Elevation",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Elevation"
         },
         "latitude": {
           "title": "Latitude",
@@ -1468,7 +1476,6 @@
         "name",
         "latitude",
         "longitude",
-        "elevation",
         "timezone"
       ],
       "title": "LocationInfo",

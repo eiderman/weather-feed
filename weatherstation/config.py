@@ -15,7 +15,8 @@ from weatherstation_units import Length
 ENV_PREFIX = "WEATHERSTATION_"
 
 _TUPLE_FIELDS = frozenset({"nws_alert_zones", "nws_snow_zones"})
-_INT_FIELDS = frozenset({"elevation_m", "snow_level_threshold_m", "cadence_minutes"})
+_INT_FIELDS = frozenset({"snow_level_threshold_m", "cadence_minutes"})
+_OPT_INT_FIELDS = frozenset({"elevation_m"})
 _FLOAT_FIELDS = frozenset({"latitude", "longitude"})
 _STR_FIELDS = frozenset({"site_name", "timezone"})
 _OPT_STR_FIELDS = frozenset({"snotel_triplet", "cwop_station_id", "madis_station_id"})
@@ -44,7 +45,7 @@ class SiteConfig(BaseModel):
     site_name: str = "Old Blewett Pass"
     latitude: float = 47.3482
     longitude: float = -120.6734
-    elevation_m: int = 1308
+    elevation_m: int | None = 1308
     timezone: str = "America/Los_Angeles"
     nws_alert_zones: tuple[str, ...] = ("WAZ523", "WAZ048")
     nws_snow_zones: tuple[str, ...] = ("WAZ523", "WAZ048")
@@ -58,8 +59,8 @@ class SiteConfig(BaseModel):
     cadence_minutes: int = 60
 
     @property
-    def elevation(self) -> Length:
-        return Length.from_m(self.elevation_m)
+    def elevation(self) -> Length | None:
+        return Length.from_m(self.elevation_m) if self.elevation_m is not None else None
 
     @property
     def snow_level_threshold(self) -> Length:
@@ -73,6 +74,18 @@ class SiteConfig(BaseModel):
     @classmethod
     def _validate_timezone(cls, value: str) -> str:
         ZoneInfo(value)
+        return value
+
+    @field_validator("elevation_m", mode="before")
+    @classmethod
+    def _normalize_optional_int(cls, value: Any) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned or cleaned.lower() in {"none", "null"}:
+                return None
+            return int(cleaned)
         return value
 
     @field_validator("snotel_triplet", "cwop_station_id", "madis_station_id", mode="before")
@@ -131,7 +144,15 @@ def load_site_config(
             raise ValueError(f"Site config JSON must be an object: {path}")
         merged.update(raw)
 
-    all_fields = _STR_FIELDS | _OPT_STR_FIELDS | _INT_FIELDS | _FLOAT_FIELDS | _TUPLE_FIELDS | _BOOL_FIELDS
+    all_fields = (
+        _STR_FIELDS
+        | _OPT_STR_FIELDS
+        | _INT_FIELDS
+        | _OPT_INT_FIELDS
+        | _FLOAT_FIELDS
+        | _TUPLE_FIELDS
+        | _BOOL_FIELDS
+    )
     for field_name in sorted(all_fields):
         env_key = f"{ENV_PREFIX}{field_name.upper()}"
         raw_value = environ.get(env_key)
@@ -140,6 +161,9 @@ def load_site_config(
         cleaned = raw_value.strip()
         if field_name in _OPT_STR_FIELDS:
             merged[field_name] = None if (not cleaned or cleaned.lower() in {"none", "null"}) else cleaned
+            continue
+        if field_name in _OPT_INT_FIELDS:
+            merged[field_name] = None if (not cleaned or cleaned.lower() in {"none", "null"}) else int(cleaned)
             continue
         if not cleaned:
             continue

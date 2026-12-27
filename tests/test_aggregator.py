@@ -600,12 +600,12 @@ def test_snotel_hourly_failure_degrades_cleanly_to_daily() -> None:
 
 
 def test_minimal_location_config_with_optional_sources_disabled() -> None:
-    # Minimal config for a different location: Open-Meteo + 1 NWS zone only; all other sources optional/disabled.
+    # Minimal config for a different location: Open-Meteo (default DEM elevation) + 1 NWS zone only.
     seattle_cfg = SiteConfig(
         site_name="Seattle Test",
         latitude=47.6062,
         longitude=-122.3321,
-        elevation_m=56,
+        elevation_m=None,
         timezone="America/Los_Angeles",
         nws_alert_zones=("WAZ558",),
         nws_snow_zones=(),
@@ -617,6 +617,13 @@ def test_minimal_location_config_with_optional_sources_disabled() -> None:
         enable_aurora=False,
     )
 
+    seen_om_params: list[dict[str, str]] = []
+    base_om = _mock_open_meteo_handler(snow_depth_m=0.0, temp_c=10.0)
+
+    def om_checking_handler(request: httpx.Request) -> httpx.Response:
+        seen_om_params.append(dict(request.url.params))
+        return base_om.handle_request(request)
+
     def nws_single_zone(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/alerts/active" and request.url.params.get("zone") == "WAZ558":
             return httpx.Response(200, json={"features": []})
@@ -627,7 +634,7 @@ def test_minimal_location_config_with_optional_sources_disabled() -> None:
 
     async def _run() -> WeatherSnapshot:
         async with (
-            httpx.AsyncClient(transport=_mock_open_meteo_handler(snow_depth_m=0.0, temp_c=10.0)) as om_http,
+            httpx.AsyncClient(transport=httpx.MockTransport(om_checking_handler)) as om_http,
             httpx.AsyncClient(
                 base_url="https://api.weather.gov",
                 transport=httpx.MockTransport(nws_single_zone),
@@ -645,7 +652,10 @@ def test_minimal_location_config_with_optional_sources_disabled() -> None:
             )
 
     snap = asyncio.run(_run())
+    assert len(seen_om_params) == 1
+    assert "elevation" not in seen_om_params[0]
     assert snap.location.name == "Seattle Test"
+    assert snap.location.elevation == 1308  # falls back to Open-Meteo response DEM elevation
     assert snap.location.snotel_triplet is None
     assert snap.location.cwop_station_id is None
     assert snap.source_status["snotel"].status == "disabled"

@@ -39,7 +39,7 @@ class LocationInfo(_SnapshotModel):
     name: str
     latitude: float
     longitude: float
-    elevation: int
+    elevation: int | None = None
     timezone: str
     nws_alert_zones: list[str] = Field(default_factory=list)
     nws_snow_zones: list[str] = Field(default_factory=list)

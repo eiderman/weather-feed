@@ -914,12 +914,13 @@ async def _fetch_astronomy_bundle(
     if not config.enable_astronomy:
         return None, None
 
+    astro_elevation = config.elevation if config.elevation is not None else 0.0
     if not config.enable_aurora:
         try:
             sun_moon = compute_sun_moon(
                 config.latitude,
                 config.longitude,
-                elevation=config.elevation,
+                elevation=astro_elevation,
                 tz_name=config.timezone,
                 now=now_utc,
             )
@@ -944,7 +945,7 @@ async def _fetch_astronomy_bundle(
             fetch_astronomy_snapshot(
                 config.latitude,
                 config.longitude,
-                elevation=config.elevation,
+                elevation=astro_elevation,
                 tz_name=config.timezone,
                 now=now_utc,
                 swpc_client=swpc_client,
@@ -961,7 +962,7 @@ async def _fetch_astronomy_bundle(
             sun_moon = compute_sun_moon(
                 config.latitude,
                 config.longitude,
-                elevation=config.elevation,
+                elevation=astro_elevation,
                 tz_name=config.timezone,
                 now=now_utc,
             )
@@ -1344,6 +1345,12 @@ async def build_weather_snapshot(
         sub_sources=dict(sorted(om_sub.items())),
     )
 
+    resolved_elevation_m = (
+        cfg.elevation_m
+        if cfg.elevation_m is not None
+        else (round(om_forecast.elevation.m) if om_forecast is not None and om_forecast.elevation is not None else None)
+    )
+
     return WeatherSnapshot(
         units=dict(CANONICAL_METRIC_UNITS),
         meta=SnapshotMeta(
@@ -1354,7 +1361,7 @@ async def build_weather_snapshot(
             name=cfg.site_name,
             latitude=cfg.latitude,
             longitude=cfg.longitude,
-            elevation=cfg.elevation_m,
+            elevation=resolved_elevation_m,
             timezone=cfg.timezone,
             nws_alert_zones=list(cfg.nws_alert_zones),
             nws_snow_zones=list(cfg.nws_snow_zones),
