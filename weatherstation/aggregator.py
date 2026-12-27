@@ -391,8 +391,10 @@ def _resolve_current_conditions(
     snotel: SnotelSummary | None,
     open_meteo: ForecastResponse | None,
     yesterday_local: date,
+    now_utc: datetime,
     cwop_enabled: bool = True,
     snotel_enabled: bool = True,
+    snotel_temp_max_age_minutes: float = 60.0,
 ) -> CurrentConditions:
     """Apply source priority rules to emit pre-interpreted current conditions."""
     om_cur = open_meteo.current if open_meteo is not None else None
@@ -400,10 +402,26 @@ def _resolve_current_conditions(
     cwop_active = cwop_enabled and cwop is not None and cwop.status == "active"
     cwop_state = cwop.status if cwop is not None else "unavailable"
     snotel_state = "unavailable" if snotel is None or snotel.observed_at is None else "missing reading"
+    snotel_age_minutes = (
+        max(0.0, (now_utc - snotel.observed_at).total_seconds() / 60.0)
+        if snotel is not None and snotel.observed_at is not None
+        else None
+    )
+    snotel_temp_fresh = (
+        snotel_enabled
+        and snotel is not None
+        and snotel.tobs is not None
+        and snotel_age_minutes is not None
+        and snotel_age_minutes <= snotel_temp_max_age_minutes
+    )
+    if snotel is not None and snotel.tobs is not None and not snotel_temp_fresh and snotel_age_minutes is not None:
+        snotel_temp_state = f"stale ({snotel_age_minutes:.0f} min old)"
+    else:
+        snotel_temp_state = snotel_state
     cwop_time = to_utc_iso(cwop.observed_at) if cwop is not None else None
     snotel_time = to_utc_iso(snotel.observed_at) if snotel is not None else None
 
-    # 1. Current Temperature: CWOP -> SNOTEL -> [Open-Meteo]
+    # 1. Current Temperature: CWOP -> SNOTEL (fresh <= 60 min) -> [Open-Meteo]
     if cwop_active and cwop is not None and cwop.temperature is not None:
         temperature = ResolvedMetric(
             value=round_opt(cwop.temperature.c, 1),
@@ -411,7 +429,7 @@ def _resolve_current_conditions(
             is_fallback=False,
             observed_at_utc=cwop_time,
         )
-    elif snotel_enabled and snotel is not None and snotel.tobs is not None:
+    elif snotel_temp_fresh and snotel is not None and snotel.tobs is not None:
         temperature = ResolvedMetric(
             value=round_opt(snotel.tobs.c, 1),
             source="snotel",
@@ -425,7 +443,7 @@ def _resolve_current_conditions(
             if cwop_enabled:
                 missing.append(f"cwop ({cwop_state})")
             if snotel_enabled:
-                missing.append(f"snotel ({snotel_state})")
+                missing.append(f"snotel ({snotel_temp_state})")
             logger.error("Primary temperature source unavailable: %s", ", ".join(missing))
         temperature = ResolvedMetric(
             value=round_opt(om_cur.temperature.c, 1),
@@ -1338,6 +1356,7 @@ async def build_weather_snapshot(
         snotel=snotel_summary,
         open_meteo=om_forecast,
         yesterday_local=yesterday_local,
+        now_utc=now_utc,
         cwop_enabled=cwop_enabled,
         snotel_enabled=snotel_enabled,
     )

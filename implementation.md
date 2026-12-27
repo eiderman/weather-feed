@@ -32,7 +32,7 @@ Brackets (`[Open-Meteo]`) denote a **last-ditch modeled fallback**: falling back
 
 | Metric / Domain | Priority Order | Notes & Caveats |
 | --- | --- | --- |
-| **Current Temperature** | `CWOP` → `SNOTEL` → `[Open-Meteo]` | Local `GW3895` when active/fresh; then Blewett SNOTEL `TOBS`; `[Open-Meteo]` last-ditch with error log |
+| **Current Temperature** | `CWOP` → `SNOTEL` → `[Open-Meteo]` | Local `GW3895` when active/fresh (`<= 60 min`); then Blewett SNOTEL `TOBS` when fresh (`<= 60 min`); `[Open-Meteo]` last-ditch with error log |
 | **Snow Depth** | `SNOTEL (cleaned hourly for active snowing)` → `[Open-Meteo]` | Use cleaned SNOTEL ultrasonic sensor (`SNWD`); `[Open-Meteo]` modeled depth is last-ditch with error log |
 | **Rain / Liquid Precip** | `CWOP` → `SNOTEL` → `[Open-Meteo]` | **Winter caveat:** CWOP rain gauge is inaccurate after snowfall (trapped snow melts when it next warms up) — ignore CWOP rain during winter / snowpack conditions and use SNOTEL first |
 | **Wind** | `CWOP` → `[Open-Meteo]` | Local `GW3895` when active/fresh; `[Open-Meteo]` last-ditch with error log |

@@ -572,10 +572,10 @@ def test_sqlite_historical_comparison_integration(tmp_path: Path) -> None:
     assert snap.snowpack.historical_comparison.snow_depth.percent_of_median == 100.0
 
 
-def test_snotel_hourly_failure_degrades_cleanly_to_daily() -> None:
+def test_snotel_hourly_failure_degrades_cleanly_to_daily(caplog: pytest.LogCaptureFixture) -> None:
     async def _run() -> WeatherSnapshot:
         async with (
-            httpx.AsyncClient(transport=_mock_open_meteo_handler()) as om_http,
+            httpx.AsyncClient(transport=_mock_open_meteo_handler(temp_c=-1.5)) as om_http,
             httpx.AsyncClient(base_url="https://api.weather.gov", transport=_mock_nws_handler()) as nws_http,
             httpx.AsyncClient(transport=_mock_snotel_handler(fail_hourly=True)) as snotel_http,
             httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
@@ -589,12 +589,18 @@ def test_snotel_hourly_failure_degrades_cleanly_to_daily() -> None:
                 now=FIXED_NOW,
             )
 
-    snap = asyncio.run(_run())
+    with caplog.at_level(logging.ERROR):
+        snap = asyncio.run(_run())
     assert snap.source_status["snotel"].status == "degraded"
     assert snap.source_status["snotel"].sub_sources["hourly"].status == "offline"
     assert snap.source_status["snotel"].sub_sources["daily"].status == "ok"
+    # Snow depth still uses daily SNOTEL, but stale daily SNOTEL temp (08:00Z = 10h old) falls through to Open-Meteo
     assert snap.current.snow_depth.source == "snotel"
     assert snap.current.snow_depth.value == 0.508
+    assert snap.current.temperature.source == "open_meteo"
+    assert snap.current.temperature.value == -1.5
+    assert snap.current.temperature.is_fallback is True
+    assert any("snotel (stale" in rec.message for rec in caplog.records)
     assert snap.snowpack is not None and snap.snowpack.snotel_current is not None
     assert snap.snowpack.snotel_current.duration == "daily"
 
