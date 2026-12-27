@@ -114,7 +114,7 @@ class Forecast(_NWSModel):
         return cls(
             units=properties.get("units"),
             generated_at=properties.get("generatedAt"),
-            update_time=properties.get("updateTime"),
+            update_time=properties.get("updateTime") or properties.get("updated"),
             valid_times=properties.get("validTimes"),
             elevation_unit_code=elevation.get("unitCode"),
             elevation_value=elevation.get("value"),
