@@ -3,24 +3,27 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 import pytest
 
 from astronomy import (
+    METEOR_SHOWER_CATALOG,
     SWPCAPIError,
     SWPCClient,
     classify_moon_interference,
     compute_sun_moon,
     fetch_astronomy_snapshot,
     get_meteor_showers,
+    load_meteor_shower_catalog,
     lon_to_ovation_grid,
     moon_illumination_from_phase,
     moon_phase_name,
     parse_ovation_aurora,
     parse_solar_wind,
+    solar_longitude_to_utc,
 )
 from astronomy.swpc import (
     ALERTS_PATH,
@@ -379,7 +382,7 @@ def test_meteor_showers_perseids_geminids_and_quadrantids_year_wrap() -> None:
     gem = next(s for s in dec_showers if s.code == "GEM")
     assert gem.name == "Geminids"
     assert gem.status == "peak"
-    assert gem.days_to_peak == 0
+    assert abs(gem.days_to_peak) <= 1
     assert gem.zhr == 120
     # Ursids start Dec 17 -> upcoming within 14 days.
     assert any(s.code == "URS" and s.status == "upcoming" for s in dec_showers)
@@ -415,5 +418,74 @@ def test_fetch_astronomy_snapshot_end_to_end() -> None:
         assert snap.aurora is not None
         assert snap.aurora.observed_kp == 5.33
         assert any(s.code == "QUA" for s in snap.meteor_showers)
+
+    asyncio.run(_run())
+
+
+def test_solar_longitude_to_utc_dates() -> None:
+    assert solar_longitude_to_utc(283.15, 2027).date() == date(2027, 1, 3)
+    assert solar_longitude_to_utc(140.0, 2026).date() == date(2026, 8, 12)
+    assert solar_longitude_to_utc(262.2, 2026).date() == date(2026, 12, 14)
+
+
+def test_meteor_catalog_monthly_cache_and_fallback(tmp_path) -> None:
+    remote_payload = {
+        "showers": [
+            {
+                "code": "PER",
+                "name": "Perseids",
+                "zhr": 105,
+                "url": "https://meteorshowercal.com/showers/perseids/",
+                "solLongPeak": 140.0,
+                "active": {"start": "07-17", "end": "08-24"},
+            }
+        ]
+    }
+    cache_file = tmp_path / "meteor_showers.json"
+
+    async def _run() -> None:
+        calls = 0
+
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(200, json=remote_payload)
+
+        # 1. Cache miss -> fetches once and writes cache.
+        async with httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)) as http:
+            entries, err = await load_meteor_shower_catalog(cache_file, max_age_days=30, client=http)
+        assert err is None
+        assert calls == 1
+        assert cache_file.exists()
+        assert len(entries) == 1
+        assert entries[0].code == "PER"
+        assert entries[0].zhr == 105
+        assert entries[0].details_url == "https://meteorshowercal.com/showers/perseids/"
+
+        # 2. Fresh cache (< 30 days) -> zero HTTP requests.
+        async with httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)) as http:
+            entries2, err2 = await load_meteor_shower_catalog(cache_file, max_age_days=30, client=http)
+        assert err2 is None
+        assert calls == 1
+        assert entries2 == entries
+
+        # 3. Stale cache (>= 30 days) + remote 503 -> falls back to stale cache and reports error.
+        def fail_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, text="unavailable")
+
+        future_now = datetime.now(timezone.utc) + timedelta(days=31)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fail_handler)) as http:
+            entries3, err3 = await load_meteor_shower_catalog(
+                cache_file, max_age_days=30, client=http, now=future_now
+            )
+        assert err3 is not None and "503" in err3
+        assert entries3 == entries
+
+        # 4. Missing cache + remote 503 -> falls back to embedded METEOR_SHOWER_CATALOG.
+        missing_cache = tmp_path / "missing.json"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(fail_handler)) as http:
+            entries4, err4 = await load_meteor_shower_catalog(missing_cache, max_age_days=30, client=http)
+        assert err4 is not None
+        assert entries4 == METEOR_SHOWER_CATALOG
 
     asyncio.run(_run())

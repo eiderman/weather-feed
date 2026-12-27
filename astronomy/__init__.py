@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 from weatherstation_units import Length
 
 from .celestial import compute_sun_moon, moon_illumination_from_phase, moon_phase_name
-from .events import METEOR_SHOWER_CATALOG, classify_moon_interference, get_meteor_showers
+from .events import (
+    DEFAULT_METEOR_CACHE_MAX_AGE_DAYS,
+    DEFAULT_METEOR_SHOWER_CATALOG_URL,
+    METEOR_SHOWER_CATALOG,
+    MeteorShowerCatalogEntry,
+    classify_moon_interference,
+    get_meteor_showers,
+    load_meteor_shower_catalog,
+    parse_remote_shower_catalog,
+    solar_longitude_to_utc,
+    sun_ecliptic_longitude,
+)
 from .exceptions import AstronomyError, SWPCAPIError
 from .models import (
     AstronomySnapshot,
@@ -41,6 +53,8 @@ async def fetch_astronomy_snapshot(
     include_ovation: bool = True,
     include_solar_wind: bool = True,
     upcoming_shower_days: int = 14,
+    meteor_cache_path: Path | str | None = None,
+    meteor_cache_max_age_days: int = DEFAULT_METEOR_CACHE_MAX_AGE_DAYS,
 ) -> AstronomySnapshot:
     """Compute local sun/moon + meteor showers and fetch NOAA SWPC aurora data."""
     fetched_at = now if now is not None else datetime.now(timezone.utc)
@@ -56,7 +70,16 @@ async def fetch_astronomy_snapshot(
         tz_name=tz_name,
         now=fetched_at,
     )
-    showers = get_meteor_showers(sun_moon.local_date, upcoming_days=upcoming_shower_days)
+    catalog, _catalog_error = await load_meteor_shower_catalog(
+        meteor_cache_path,
+        max_age_days=meteor_cache_max_age_days,
+        now=fetched_at,
+    )
+    showers = get_meteor_showers(
+        sun_moon.local_date,
+        upcoming_days=upcoming_shower_days,
+        catalog=catalog,
+    )
 
     if swpc_client is not None:
         aurora = await swpc_client.get_aurora_snapshot(
@@ -85,6 +108,8 @@ async def fetch_astronomy_snapshot(
 
 
 __all__ = [
+    "DEFAULT_METEOR_CACHE_MAX_AGE_DAYS",
+    "DEFAULT_METEOR_SHOWER_CATALOG_URL",
     "DEFAULT_SWPC_BASE_URL",
     "METEOR_SHOWER_CATALOG",
     "AstronomyError",
@@ -93,6 +118,7 @@ __all__ = [
     "DarknessWindow",
     "GeomagneticAlert",
     "KpForecastPoint",
+    "MeteorShowerCatalogEntry",
     "MeteorShowerEvent",
     "OvationSummary",
     "SWPCAPIError",
@@ -103,10 +129,14 @@ __all__ = [
     "compute_sun_moon",
     "fetch_astronomy_snapshot",
     "get_meteor_showers",
+    "load_meteor_shower_catalog",
     "lon_to_ovation_grid",
     "moon_illumination_from_phase",
     "moon_phase_name",
     "parse_ovation_aurora",
+    "parse_remote_shower_catalog",
     "parse_solar_wind",
     "parse_swpc_timestamp",
+    "solar_longitude_to_utc",
+    "sun_ecliptic_longitude",
 ]

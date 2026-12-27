@@ -31,6 +31,7 @@ async def _run(args: argparse.Namespace) -> None:
         tz_name=cfg.timezone,
         include_ovation=not args.no_ovation,
         include_solar_wind=not args.no_solar_wind,
+        meteor_cache_path=args.meteor_cache,
     )
 
     sm = snapshot.sun_moon
@@ -99,6 +100,12 @@ def main() -> None:
     parser.add_argument("--elevation-m", type=float, default=None, help="Elevation in meters")
     parser.add_argument("--no-ovation", action="store_true", help="Skip OVATION aurora grid fetch")
     parser.add_argument("--no-solar-wind", action="store_true", help="Skip RTSW solar wind feeds")
+    parser.add_argument(
+        "--meteor-cache",
+        type=str,
+        default=None,
+        help="Optional local cache JSON path for monthly meteorshowercal.com catalog refresh",
+    )
     asyncio.run(_run(parser.parse_args()))
 
 

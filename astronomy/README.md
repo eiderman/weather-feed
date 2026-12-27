@@ -8,7 +8,7 @@ All timestamps exposed by this package are native UTC-aware `datetime` objects (
 
 The following simplifications are intentional for Phase 4 and tagged here so they can be refined later:
 
-- **Fixed annual meteor shower dates:** `METEOR_SHOWER_CATALOG` uses standard annual calendar dates (month/day) rather than computing exact solar-longitude peak hours for each year. Peak timing can drift by ~12–24 hours across leap-year cycles.
+- **Solar-longitude peak dates with monthly cached catalog refresh:** `METEOR_SHOWER_CATALOG` computes each year's peak date from the shower's solar longitude (`solar_longitude_to_utc`) rather than a fixed month/day. When `meteor_cache_path` is supplied to `load_meteor_shower_catalog` / `fetch_astronomy_snapshot`, the catalog refreshes from `https://meteorshowercal.com/api/v1/showers` (CC BY 4.0) at most once every 30 days (configurable via `meteor_cache_max_age_days`) and falls back seamlessly to stale cache or the embedded catalog on any error.
 - **No per-hour radiant altitude or local terrain masking:** Active showers assume Northern Hemisphere visibility during local dark hours at ~47.35°N without computing hourly radiant elevation or Blewett Pass ridge/horizon obstructions. Each `MeteorShowerEvent` includes an external `details_url` so UIs can link out for deeper observing details.
 - **No rare outbursts, comets, satellites, or eclipses:** Rare meteor outbursts, bright comets, ISS/satellite passes, and solar/lunar eclipses (well-publicized years ahead) are intentionally excluded.
 - **Best-effort large SWPC JSON payloads (Pi Zero 2 W budget):**
