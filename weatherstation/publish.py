@@ -23,6 +23,7 @@ from .collect import load_previous_snapshot
 from .config import SiteConfig, load_site_config
 from .formatting import to_deterministic_json
 from .schema import SnotelDurationName, WeatherSnapshot
+from .verification_log import log_snapshot_to_db
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,7 @@ class PublishResult:
     rebased_on_push: bool
     dry_run: bool
     degraded_sources: tuple[str, ...]
+    verification_logged: bool = False
 
 
 @contextmanager
@@ -302,6 +304,7 @@ async def run_publish(
     git_branch: str = "main",
     git_push: bool = False,
     dry_run: bool = False,
+    verification_db: Path | None = None,
     snapshot_builder: Callable[..., Any] | None = None,
 ) -> PublishResult:
     """Run an overlap-safe collection, atomic write, and optional Git commit/push."""
@@ -337,6 +340,23 @@ async def run_publish(
                 ", ".join(degraded),
             )
 
+        verification_logged = False
+        if not dry_run and verification_db is not None:
+            try:
+                counts = log_snapshot_to_db(verification_db, snapshot)
+                verification_logged = True
+                logger.info(
+                    "Logged verification records to %s (+%d forecasts, +%d observations).",
+                    verification_db,
+                    counts.forecasts_inserted,
+                    counts.observations_inserted,
+                )
+            except Exception:
+                logger.exception(
+                    "Verification logging to %s failed; continuing snapshot publish.",
+                    verification_db,
+                )
+
         if skip_if_unchanged and output_path.exists():
             existing_text = output_path.read_text(encoding="utf-8")
             if snapshots_substantively_equal(existing_text, serialized) and not _heartbeat_elapsed(
@@ -357,6 +377,7 @@ async def run_publish(
                     rebased_on_push=False,
                     dry_run=dry_run,
                     degraded_sources=degraded,
+                    verification_logged=verification_logged,
                 )
 
         if dry_run:
@@ -411,6 +432,7 @@ async def run_publish(
             rebased_on_push=rebased,
             dry_run=False,
             degraded_sources=degraded,
+            verification_logged=verification_logged,
         )
 
 
@@ -430,6 +452,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     default_git_remote = os.environ.get("WEATHER_GIT_REMOTE", "origin").strip() or "origin"
     default_git_branch = os.environ.get("WEATHER_GIT_BRANCH", "main").strip() or "main"
     default_lock = _env_path("WEATHER_LOCK_FILE")
+    default_verification_db = _env_path("VERIFICATION_DB_PATH")
 
     parser = argparse.ArgumentParser(
         description="Overlap-safe weather snapshot collector and diff-friendly Git publisher."
@@ -533,6 +556,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Push the commit to --remote/--branch (with rebase retry on non-fast-forward)",
     )
     parser.add_argument(
+        "--verification-db",
+        type=Path,
+        default=default_verification_db,
+        help=(
+            "Optional Pi-local SQLite DB for archiving forecasts and observations "
+            "(default: $VERIFICATION_DB_PATH; failures never block publish)"
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Collect snapshot and log planned write/commit/push without modifying files or Git",
@@ -564,6 +596,7 @@ def main(argv: list[str] | None = None) -> int:
                 git_branch=args.branch,
                 git_push=args.push,
                 dry_run=args.dry_run,
+                verification_db=args.verification_db,
             )
         )
     except PublishLockError as exc:
