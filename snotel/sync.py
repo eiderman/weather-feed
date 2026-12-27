@@ -26,7 +26,7 @@ from .client import (
     parse_snotel_timestamp,
 )
 
-DEFAULT_SUMMARY_ELEMENTS: tuple[str, ...] = ("SNWD", "WTEQ", "TOBS", "PREC")
+DEFAULT_SUMMARY_ELEMENTS: tuple[str, ...] = ("SNWD", "WTEQ", "TOBS", "TMAX", "TMIN", "PREC")
 
 ELEMENT_COLUMN_MAP: dict[str, str] = {
     "WTEQ": "wteq",
@@ -1159,6 +1159,8 @@ class SnotelSummary:
     snwd_in: float | None = None
     wteq_in: float | None = None
     tobs_f: float | None = None
+    tmax_f: float | None = None
+    tmin_f: float | None = None
     prec_in: float | None = None
     water_year_precip_in: float | None = None
     deltas: SnotelDeltas = field(default_factory=SnotelDeltas)
@@ -1258,7 +1260,18 @@ def _summarize_rows(
     *,
     station_triplet: str,
     duration: Duration,
-    rows: list[tuple[datetime, float | None, float | None, float | None, float | None, float | None]],
+    rows: list[
+        tuple[
+            datetime,
+            float | None,
+            float | None,
+            float | None,
+            float | None,
+            float | None,
+            float | None,
+            float | None,
+        ]
+    ],
     historical_comparison: HistoricalComparison | None = None,
 ) -> SnotelSummary:
     if not rows:
@@ -1271,11 +1284,13 @@ def _summarize_rows(
     snwd_series: list[tuple[datetime, float]] = []
     wteq_series: list[tuple[datetime, float]] = []
     tobs_series: list[tuple[datetime, float]] = []
+    tmax_series: list[tuple[datetime, float]] = []
+    tmin_series: list[tuple[datetime, float]] = []
     prec_series: list[tuple[datetime, float]] = []
     prcp_series: list[tuple[datetime, float]] = []
     latest_dt_utc: datetime | None = None
 
-    for dt_utc, snwd, wteq, tobs, prec, prcp in rows:
+    for dt_utc, snwd, wteq, tobs, tmax, tmin, prec, prcp in rows:
         has_valid = False
         if _is_valid_value("snwd", snwd):
             snwd_series.append((dt_utc, float(snwd)))  # type: ignore[arg-type]
@@ -1286,6 +1301,12 @@ def _summarize_rows(
         if _is_valid_value("tobs", tobs):
             tobs_series.append((dt_utc, float(tobs)))  # type: ignore[arg-type]
             has_valid = True
+        if _is_valid_value("tmax", tmax):
+            tmax_series.append((dt_utc, float(tmax)))  # type: ignore[arg-type]
+            has_valid = True
+        if _is_valid_value("tmin", tmin):
+            tmin_series.append((dt_utc, float(tmin)))  # type: ignore[arg-type]
+            has_valid = True
         if _is_valid_value("prec", prec):
             prec_series.append((dt_utc, float(prec)))  # type: ignore[arg-type]
             has_valid = True
@@ -1295,13 +1316,15 @@ def _summarize_rows(
         if has_valid and (latest_dt_utc is None or dt_utc > latest_dt_utc):
             latest_dt_utc = dt_utc
 
-    for series in (snwd_series, wteq_series, tobs_series, prec_series, prcp_series):
+    for series in (snwd_series, wteq_series, tobs_series, tmax_series, tmin_series, prec_series, prcp_series):
         series.sort(key=lambda item: item[0])
 
     tolerance = timedelta(hours=12) if duration is Duration.DAILY else timedelta(hours=3)
     latest_snwd = snwd_series[-1] if snwd_series else None
     latest_wteq = wteq_series[-1] if wteq_series else None
     latest_tobs = tobs_series[-1] if tobs_series else None
+    latest_tmax = tmax_series[-1] if tmax_series else None
+    latest_tmin = tmin_series[-1] if tmin_series else None
     latest_prec = prec_series[-1] if prec_series else None
 
     water_year_precip: float | None = None
@@ -1325,6 +1348,8 @@ def _summarize_rows(
         snwd_in=_round_clean(latest_snwd[1], 2) if latest_snwd is not None else None,
         wteq_in=_round_clean(latest_wteq[1], 2) if latest_wteq is not None else None,
         tobs_f=_round_clean(latest_tobs[1], 1) if latest_tobs is not None else None,
+        tmax_f=_round_clean(latest_tmax[1], 1) if latest_tmax is not None else None,
+        tmin_f=_round_clean(latest_tmin[1], 1) if latest_tmin is not None else None,
         prec_in=_round_clean(latest_prec[1], 2) if latest_prec is not None else None,
         water_year_precip_in=water_year_precip,
         deltas=SnotelDeltas(
@@ -1359,6 +1384,8 @@ def summarize_observations(
             row["snwd"],
             row["wteq"],
             row["tobs"],
+            row["tmax"],
+            row["tmin"],
             row["prec"],
             row["prcp"],
         )
@@ -1385,7 +1412,8 @@ def _summarize_sqlite_sync(
             SELECT MAX(end_date)
             FROM snotel_observations
             WHERE station_triplet = ? AND duration = ?
-              AND (snwd IS NOT NULL OR wteq IS NOT NULL OR tobs IS NOT NULL OR prec IS NOT NULL OR prcp IS NOT NULL)
+              AND (snwd IS NOT NULL OR wteq IS NOT NULL OR tobs IS NOT NULL
+                   OR tmax IS NOT NULL OR tmin IS NOT NULL OR prec IS NOT NULL OR prcp IS NOT NULL)
             """,
             (station_triplet, duration.value),
         ).fetchone()
@@ -1401,7 +1429,7 @@ def _summarize_sqlite_sync(
 
         raw_recent = conn.execute(
             """
-            SELECT end_date, snwd, wteq, tobs, prec, prcp
+            SELECT end_date, snwd, wteq, tobs, tmax, tmin, prec, prcp
             FROM snotel_observations
             WHERE station_triplet = ? AND duration = ? AND end_date >= ?
             ORDER BY end_date ASC
@@ -1409,8 +1437,8 @@ def _summarize_sqlite_sync(
             (station_triplet, duration.value, cutoff),
         ).fetchall()
         recent_rows = [
-            (parse_snotel_timestamp(end_date), snwd, wteq, tobs, prec, prcp)
-            for end_date, snwd, wteq, tobs, prec, prcp in raw_recent
+            (parse_snotel_timestamp(end_date), snwd, wteq, tobs, tmax, tmin, prec, prcp)
+            for end_date, snwd, wteq, tobs, tmax, tmin, prec, prcp in raw_recent
         ]
         summary = _summarize_rows(station_triplet=station_triplet, duration=duration, rows=recent_rows)
 
@@ -1506,6 +1534,8 @@ def _summarize_sqlite_sync(
         snwd_in=summary.snwd_in,
         wteq_in=summary.wteq_in,
         tobs_f=summary.tobs_f,
+        tmax_f=summary.tmax_f,
+        tmin_f=summary.tmin_f,
         prec_in=summary.prec_in,
         water_year_precip_in=water_year_precip,
         deltas=summary.deltas,

@@ -66,6 +66,8 @@ def test_summarize_observations_daily_deltas_and_outliers() -> None:
         _obs(triplet, "PREC", "2026-02-21", 22.9),
         _obs(triplet, "TOBS", "2026-02-20", 27.4),
         _obs(triplet, "TOBS", "2026-02-21", -999.0),
+        _obs(triplet, "TMAX", "2026-02-21", 34.2),
+        _obs(triplet, "TMIN", "2026-02-21", 19.8),
     ]
 
     summary = summarize_observations(triplet, observations, duration=Duration.DAILY)
@@ -75,6 +77,8 @@ def test_summarize_observations_daily_deltas_and_outliers() -> None:
     assert summary.snwd_in == 41.5
     assert summary.wteq_in == 12.8
     assert summary.tobs_f == 27.4  # outlier -999.0 skipped
+    assert summary.tmax_f == 34.2
+    assert summary.tmin_f == 19.8
     assert summary.prec_in == 22.9
     assert summary.water_year_precip_in == 22.9
     assert summary.deltas.snwd_24h_in == 3.5
@@ -175,9 +179,9 @@ def test_summarize_snotel_live_stateless() -> None:
             csv_text = "\n".join(
                 [
                     "# comment",
-                    "Date,PREC,PREC QC,PREC QA,SNWD,SNWD QC,SNWD QA,TOBS,TOBS QC,TOBS QA,WTEQ,WTEQ QC,WTEQ QA",
-                    "2026-02-20,21.0,V,R,35.0,V,R,24.0,V,R,11.0,V,R",
-                    "2026-02-21,21.8,V,R,38.0,V,R,26.5,V,R,11.6,V,R",
+                    "Date,PREC,PREC QC,PREC QA,SNWD,SNWD QC,SNWD QA,TMAX,TMAX QC,TMAX QA,TMIN,TMIN QC,TMIN QA,TOBS,TOBS QC,TOBS QA,WTEQ,WTEQ QC,WTEQ QA",
+                    "2026-02-20,21.0,V,R,35.0,V,R,31.5,V,R,18.0,V,R,24.0,V,R,11.0,V,R",
+                    "2026-02-21,21.8,V,R,38.0,V,R,33.4,V,R,20.2,V,R,26.5,V,R,11.6,V,R",
                 ]
             )
             return httpx.Response(200, content=csv_text.encode("utf-8"))
@@ -200,6 +204,8 @@ def test_summarize_snotel_live_stateless() -> None:
         assert summary.snwd_in == 38.0
         assert summary.wteq_in == 11.6
         assert summary.tobs_f == 26.5
+        assert summary.tmax_f == 33.4
+        assert summary.tmin_f == 20.2
         assert summary.deltas.snwd_24h_in == 3.0
         assert summary.deltas.prec_24h_in == 0.8
         assert summary.historical_comparison is None
