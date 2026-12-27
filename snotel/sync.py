@@ -12,7 +12,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
-from .client import AWDBClient, DEFAULT_AWDB_BASE_URL, SnotelObservation
+from .client import AWDBClient, DEFAULT_AWDB_BASE_URL, Duration, SnotelObservation, _normalize_duration
 
 ELEMENT_COLUMN_MAP: dict[str, str] = {
     "WTEQ": "wteq",
@@ -169,12 +169,13 @@ class SnotelSQLiteStore:
     def _aggregate_rows(observations: Iterable[SnotelObservation]) -> list[dict[str, Any]]:
         grouped: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         for row in observations:
-            key = (row.station_triplet, row.duration, row.start_date, row.end_date)
+            duration_str = row.duration.value if isinstance(row.duration, Duration) else str(row.duration)
+            key = (row.station_triplet, duration_str, row.start_date, row.end_date)
             existing = grouped.get(key)
             if existing is None:
                 existing = {
                     "station_triplet": row.station_triplet,
-                    "duration": row.duration,
+                    "duration": duration_str,
                     "start_date": row.start_date,
                     "end_date": row.end_date,
                     "wteq": None,
@@ -308,29 +309,56 @@ class SnotelSQLiteStore:
     async def upsert_observations(self, observations: list[SnotelObservation], *, source: str = "awdb-rest") -> int:
         return await asyncio.to_thread(self._upsert_observations_sync, observations, source=source)
 
-    def _latest_timestamp_sync(self, station_triplet: str, element_code: str) -> str | None:
+    def _latest_timestamp_sync(
+        self,
+        station_triplet: str,
+        element_code: str,
+        *,
+        duration: str | None = None,
+    ) -> str | None:
         code = element_code.upper()
+        duration_filter = _normalize_duration(duration).value if duration is not None else None
         with self._connect() as conn:
             mapped_column = ELEMENT_COLUMN_MAP.get(code)
             if mapped_column is not None:
-                row = conn.execute(
-                    f"""
-                    SELECT MAX(end_date)
-                    FROM snotel_observations
-                    WHERE station_triplet = ? AND {mapped_column} IS NOT NULL;
-                    """,
-                    (station_triplet,),
-                ).fetchone()
+                if duration_filter is not None:
+                    row = conn.execute(
+                        f"""
+                        SELECT MAX(end_date)
+                        FROM snotel_observations
+                        WHERE station_triplet = ? AND duration = ? AND {mapped_column} IS NOT NULL;
+                        """,
+                        (station_triplet, duration_filter),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        f"""
+                        SELECT MAX(end_date)
+                        FROM snotel_observations
+                        WHERE station_triplet = ? AND {mapped_column} IS NOT NULL;
+                        """,
+                        (station_triplet,),
+                    ).fetchone()
             else:
                 json_path = f"$.{code}.value"
-                row = conn.execute(
-                    """
-                    SELECT MAX(end_date)
-                    FROM snotel_observations
-                    WHERE station_triplet = ? AND json_extract(extras_json, ?) IS NOT NULL;
-                    """,
-                    (station_triplet, json_path),
-                ).fetchone()
+                if duration_filter is not None:
+                    row = conn.execute(
+                        """
+                        SELECT MAX(end_date)
+                        FROM snotel_observations
+                        WHERE station_triplet = ? AND duration = ? AND json_extract(extras_json, ?) IS NOT NULL;
+                        """,
+                        (station_triplet, duration_filter, json_path),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        """
+                        SELECT MAX(end_date)
+                        FROM snotel_observations
+                        WHERE station_triplet = ? AND json_extract(extras_json, ?) IS NOT NULL;
+                        """,
+                        (station_triplet, json_path),
+                    ).fetchone()
 
             if row and isinstance(row[0], str):
                 return row[0]
@@ -344,11 +372,29 @@ class SnotelSQLiteStore:
                 (station_triplet, code),
             ).fetchone()
             if state_row and isinstance(state_row[0], str):
-                return state_row[0]
+                ts = state_row[0]
+                if duration_filter is None:
+                    return ts
+                is_daily_stamp = len(ts) == 10 and " " not in ts and "T" not in ts
+                if duration_filter == "DAILY" and is_daily_stamp:
+                    return ts
+                if duration_filter == "HOURLY" and not is_daily_stamp:
+                    return ts
         return None
 
-    async def get_latest_timestamp(self, station_triplet: str, element_code: str) -> str | None:
-        return await asyncio.to_thread(self._latest_timestamp_sync, station_triplet, element_code)
+    async def get_latest_timestamp(
+        self,
+        station_triplet: str,
+        element_code: str,
+        *,
+        duration: str | None = None,
+    ) -> str | None:
+        return await asyncio.to_thread(
+            self._latest_timestamp_sync,
+            station_triplet,
+            element_code,
+            duration=duration,
+        )
 
     def _set_latest_timestamp_sync(self, station_triplet: str, element_code: str, last_timestamp: str) -> None:
         with self._write_lock, self._connect() as conn:
@@ -497,6 +543,46 @@ def _build_year_windows(start_date: str, end_date: str) -> list[tuple[str, str]]
     return windows
 
 
+async def get_elements_for_duration(
+    *,
+    station_triplet: str,
+    user_agent: str,
+    duration: Duration | str = Duration.DAILY,
+    base_url: str = DEFAULT_AWDB_BASE_URL,
+    awdb_client: AWDBClient | None = None,
+) -> list[str]:
+    duration_name = _normalize_duration(duration).value
+    if awdb_client is not None:
+        station_elements = await awdb_client.get_station_elements(station_triplet)
+    else:
+        async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
+            station_elements = await client.get_station_elements(station_triplet)
+    matching = {
+        str(item.get("elementCode")).upper()
+        for item in station_elements
+        if isinstance(item, dict)
+        and str(item.get("durationName", "")).upper() == duration_name
+        and item.get("elementCode")
+    }
+    return sorted(matching)
+
+
+async def get_daily_elements(
+    *,
+    station_triplet: str,
+    user_agent: str,
+    base_url: str = DEFAULT_AWDB_BASE_URL,
+    awdb_client: AWDBClient | None = None,
+) -> list[str]:
+    return await get_elements_for_duration(
+        station_triplet=station_triplet,
+        user_agent=user_agent,
+        duration=Duration.DAILY,
+        base_url=base_url,
+        awdb_client=awdb_client,
+    )
+
+
 async def get_hourly_elements(
     *,
     station_triplet: str,
@@ -504,19 +590,13 @@ async def get_hourly_elements(
     base_url: str = DEFAULT_AWDB_BASE_URL,
     awdb_client: AWDBClient | None = None,
 ) -> list[str]:
-    if awdb_client is not None:
-        station_elements = await awdb_client.get_station_elements(station_triplet)
-    else:
-        async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
-            station_elements = await client.get_station_elements(station_triplet)
-    hourly = {
-        str(item.get("elementCode")).upper()
-        for item in station_elements
-        if isinstance(item, dict)
-        and str(item.get("durationName", "")).upper() == "HOURLY"
-        and item.get("elementCode")
-    }
-    return sorted(hourly)
+    return await get_elements_for_duration(
+        station_triplet=station_triplet,
+        user_agent=user_agent,
+        duration=Duration.HOURLY,
+        base_url=base_url,
+        awdb_client=awdb_client,
+    )
 
 
 async def list_awdb_stations(
@@ -682,18 +762,21 @@ def _chunk_elements(elements: list[str], chunk_size: int) -> list[list[str]]:
     return [ordered[idx : idx + step] for idx in range(0, len(ordered), step)]
 
 
-async def _earliest_hourly_begin_date(
+async def _earliest_begin_date(
     client: AWDBClient,
     station_triplet: str,
     selected_elements: list[str],
+    *,
+    duration: Duration | str = Duration.DAILY,
 ) -> str | None:
+    duration_name = _normalize_duration(duration).value
     station_elements = await client.get_station_elements(station_triplet)
-    selected = set(selected_elements)
+    selected = {code.upper() for code in selected_elements}
     begin_candidates = [
         item["beginDate"]
         for item in station_elements
         if isinstance(item, dict)
-        and str(item.get("durationName", "")).upper() == "HOURLY"
+        and str(item.get("durationName", "")).upper() == duration_name
         and str(item.get("elementCode", "")).upper() in selected
         and isinstance(item.get("beginDate"), str)
         and item["beginDate"]
@@ -701,7 +784,20 @@ async def _earliest_hourly_begin_date(
     return min(begin_candidates).split(" ")[0] if begin_candidates else None
 
 
-async def _sync_hourly_windows(
+async def _earliest_hourly_begin_date(
+    client: AWDBClient,
+    station_triplet: str,
+    selected_elements: list[str],
+) -> str | None:
+    return await _earliest_begin_date(
+        client,
+        station_triplet,
+        selected_elements,
+        duration=Duration.HOURLY,
+    )
+
+
+async def _sync_windows(
     *,
     mode: str,
     client: AWDBClient,
@@ -709,11 +805,13 @@ async def _sync_hourly_windows(
     station_triplet: str,
     selected_elements: list[str],
     windows: list[tuple[str, str]],
+    duration: Duration | str = Duration.DAILY,
     chunk_size: int,
     max_concurrency: int,
     progress: bool,
     extra_summary: str = "",
 ) -> int:
+    duration_enum = _normalize_duration(duration)
     batches = _chunk_elements(selected_elements, chunk_size)
     jobs = [
         (batch_idx, batch, window_idx, begin, end)
@@ -728,8 +826,9 @@ async def _sync_hourly_windows(
     if progress:
         suffix = f" {extra_summary}" if extra_summary else ""
         print(
-            f"[{mode}] station={station_triplet} elements={len(selected_elements)} "
-            f"batches={total_batches} windows={total_windows} concurrency={max(1, max_concurrency)}{suffix}"
+            f"[{mode}] station={station_triplet} duration={duration_enum.value} "
+            f"elements={len(selected_elements)} batches={total_batches} "
+            f"windows={total_windows} concurrency={max(1, max_concurrency)}{suffix}"
         )
 
     if not jobs:
@@ -755,7 +854,7 @@ async def _sync_hourly_windows(
                 elements=batch,
                 begin_date=begin,
                 end_date=end,
-                duration="HOURLY",
+                duration=duration_enum.value,
             )
             changed = await store.upsert_observations(observations)
             latest = max((item.end_date for item in observations), default="")
@@ -787,6 +886,217 @@ async def _sync_hourly_windows(
     return total_changed
 
 
+async def _earliest_element_watermark(
+    store: SnotelSQLiteStore,
+    station_triplet: str,
+    selected_elements: list[str],
+    *,
+    duration: Duration,
+) -> str | None:
+    timestamps = [
+        await store.get_latest_timestamp(station_triplet, code, duration=duration.value)
+        for code in selected_elements
+    ]
+    non_null = [ts for ts in timestamps if ts is not None]
+    if not non_null:
+        return None
+    return min(non_null)
+
+
+async def replace_history(
+    *,
+    db_path: str | Path,
+    station_triplet: str,
+    user_agent: str,
+    duration: Duration | str = Duration.DAILY,
+    base_url: str = DEFAULT_AWDB_BASE_URL,
+    elements: list[str] | None = None,
+    chunk_size: int = 10,
+    max_concurrency: int = 6,
+    progress: bool = True,
+    awdb_client: AWDBClient | None = None,
+) -> int:
+    """Populate missing years for the requested duration (default DAILY) in bounded parallel batches."""
+    duration_enum = _normalize_duration(duration)
+    store = SnotelSQLiteStore(db_path)
+    await store.initialize()
+
+    async def _run_with_client(client: AWDBClient) -> int:
+        selected_elements = elements or await get_elements_for_duration(
+            station_triplet=station_triplet,
+            user_agent=user_agent,
+            duration=duration_enum,
+            awdb_client=client,
+        )
+        if not selected_elements:
+            return 0
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        earliest = await _earliest_begin_date(
+            client,
+            station_triplet,
+            selected_elements,
+            duration=duration_enum,
+        ) or today
+        all_windows = _build_year_windows(earliest, today)
+        with sqlite3.connect(str(db_path)) as conn:
+            year_rows = conn.execute(
+                """
+                SELECT DISTINCT SUBSTR(end_date, 1, 4)
+                FROM snotel_observations
+                WHERE station_triplet = ? AND duration = ?
+                """,
+                (station_triplet, duration_enum.value),
+            ).fetchall()
+        existing_years = {row[0] for row in year_rows if row and isinstance(row[0], str) and len(row[0]) == 4}
+        windows = [window for window in all_windows if window[0][:4] not in existing_years]
+
+        return await _sync_windows(
+            mode="replace",
+            client=client,
+            store=store,
+            station_triplet=station_triplet,
+            selected_elements=selected_elements,
+            windows=windows,
+            duration=duration_enum,
+            chunk_size=chunk_size,
+            max_concurrency=max_concurrency,
+            progress=progress,
+            extra_summary=f"existing_years={len(existing_years)} missing_years={len(windows)}",
+        )
+
+    if awdb_client is not None:
+        return await _run_with_client(awdb_client)
+    async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
+        return await _run_with_client(client)
+
+
+async def update_history(
+    *,
+    db_path: str | Path,
+    station_triplet: str,
+    user_agent: str,
+    duration: Duration | str = Duration.DAILY,
+    base_url: str = DEFAULT_AWDB_BASE_URL,
+    elements: list[str] | None = None,
+    chunk_size: int = 10,
+    max_concurrency: int = 6,
+    progress: bool = True,
+    awdb_client: AWDBClient | None = None,
+) -> int:
+    """Incrementally populate new rows for the requested duration (default DAILY) from earliest watermark."""
+    duration_enum = _normalize_duration(duration)
+    store = SnotelSQLiteStore(db_path)
+    await store.initialize()
+
+    async def _run_with_client(client: AWDBClient) -> int:
+        selected_elements = elements or await get_elements_for_duration(
+            station_triplet=station_triplet,
+            user_agent=user_agent,
+            duration=duration_enum,
+            awdb_client=client,
+        )
+        if not selected_elements:
+            return 0
+
+        latest_seen = await _earliest_element_watermark(
+            store,
+            station_triplet,
+            selected_elements,
+            duration=duration_enum,
+        )
+        if latest_seen is None:
+            begin_value = await _earliest_begin_date(
+                client,
+                station_triplet,
+                selected_elements,
+                duration=duration_enum,
+            )
+        elif duration_enum is Duration.DAILY:
+            begin_value = _next_daily_date(latest_seen)
+        else:
+            begin_value = _next_hourly_timestamp(latest_seen)
+
+        now_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        start_date = begin_value.split(" ")[0] if begin_value else now_stamp
+        if start_date > now_stamp:
+            return 0
+        windows = _build_year_windows(start_date, now_stamp)
+
+        return await _sync_windows(
+            mode="update",
+            client=client,
+            store=store,
+            station_triplet=station_triplet,
+            selected_elements=selected_elements,
+            windows=windows,
+            duration=duration_enum,
+            chunk_size=chunk_size,
+            max_concurrency=max_concurrency,
+            progress=progress,
+            extra_summary=f"begin={start_date} end={now_stamp}",
+        )
+
+    if awdb_client is not None:
+        return await _run_with_client(awdb_client)
+    async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
+        return await _run_with_client(client)
+
+
+async def replace_daily_history(
+    *,
+    db_path: str | Path,
+    station_triplet: str,
+    user_agent: str,
+    base_url: str = DEFAULT_AWDB_BASE_URL,
+    elements: list[str] | None = None,
+    chunk_size: int = 10,
+    max_concurrency: int = 6,
+    progress: bool = True,
+    awdb_client: AWDBClient | None = None,
+) -> int:
+    """Populate missing DAILY years in bounded parallel batches."""
+    return await replace_history(
+        db_path=db_path,
+        station_triplet=station_triplet,
+        user_agent=user_agent,
+        duration=Duration.DAILY,
+        base_url=base_url,
+        elements=elements,
+        chunk_size=chunk_size,
+        max_concurrency=max_concurrency,
+        progress=progress,
+        awdb_client=awdb_client,
+    )
+
+
+async def update_daily_history(
+    *,
+    db_path: str | Path,
+    station_triplet: str,
+    user_agent: str,
+    base_url: str = DEFAULT_AWDB_BASE_URL,
+    elements: list[str] | None = None,
+    chunk_size: int = 10,
+    max_concurrency: int = 6,
+    progress: bool = True,
+    awdb_client: AWDBClient | None = None,
+) -> int:
+    """Incrementally populate new DAILY rows from the earliest element watermark until today."""
+    return await update_history(
+        db_path=db_path,
+        station_triplet=station_triplet,
+        user_agent=user_agent,
+        duration=Duration.DAILY,
+        base_url=base_url,
+        elements=elements,
+        chunk_size=chunk_size,
+        max_concurrency=max_concurrency,
+        progress=progress,
+        awdb_client=awdb_client,
+    )
+
+
 async def replace_hourly_history(
     *,
     db_path: str | Path,
@@ -797,47 +1107,21 @@ async def replace_hourly_history(
     chunk_size: int = 10,
     max_concurrency: int = 6,
     progress: bool = True,
+    awdb_client: AWDBClient | None = None,
 ) -> int:
     """Populate missing HOURLY years in bounded parallel batches."""
-    store = SnotelSQLiteStore(db_path)
-    await store.initialize()
-
-    async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
-        selected_elements = elements or await get_hourly_elements(
-            station_triplet=station_triplet,
-            user_agent=user_agent,
-            awdb_client=client,
-        )
-        if not selected_elements:
-            return 0
-
-        today = datetime.now(timezone.utc).date().isoformat()
-        earliest = await _earliest_hourly_begin_date(client, station_triplet, selected_elements) or today
-        all_windows = _build_year_windows(earliest, today)
-        with sqlite3.connect(str(db_path)) as conn:
-            year_rows = conn.execute(
-                """
-                SELECT DISTINCT SUBSTR(end_date, 1, 4)
-                FROM snotel_observations
-                WHERE station_triplet = ? AND duration = 'HOURLY'
-                """,
-                (station_triplet,),
-            ).fetchall()
-        existing_years = {row[0] for row in year_rows if row and isinstance(row[0], str) and len(row[0]) == 4}
-        windows = [window for window in all_windows if window[0][:4] not in existing_years]
-
-        return await _sync_hourly_windows(
-            mode="replace",
-            client=client,
-            store=store,
-            station_triplet=station_triplet,
-            selected_elements=selected_elements,
-            windows=windows,
-            chunk_size=chunk_size,
-            max_concurrency=max_concurrency,
-            progress=progress,
-            extra_summary=f"existing_years={len(existing_years)} missing_years={len(windows)}",
-        )
+    return await replace_history(
+        db_path=db_path,
+        station_triplet=station_triplet,
+        user_agent=user_agent,
+        duration=Duration.HOURLY,
+        base_url=base_url,
+        elements=elements,
+        chunk_size=chunk_size,
+        max_concurrency=max_concurrency,
+        progress=progress,
+        awdb_client=awdb_client,
+    )
 
 
 async def update_hourly_history(
@@ -850,44 +1134,41 @@ async def update_hourly_history(
     chunk_size: int = 10,
     max_concurrency: int = 6,
     progress: bool = True,
+    awdb_client: AWDBClient | None = None,
 ) -> int:
-    """Incrementally populate new HOURLY rows from latest timestamp until now."""
+    """Incrementally populate new HOURLY rows from the earliest element watermark until now."""
+    return await update_history(
+        db_path=db_path,
+        station_triplet=station_triplet,
+        user_agent=user_agent,
+        duration=Duration.HOURLY,
+        base_url=base_url,
+        elements=elements,
+        chunk_size=chunk_size,
+        max_concurrency=max_concurrency,
+        progress=progress,
+        awdb_client=awdb_client,
+    )
+
+
+async def clean_outliers(
+    *,
+    db_path: str | Path,
+    station_triplet: str,
+    duration: Duration | str = Duration.DAILY,
+    columns: list[str] | None = None,
+    neighbor_span: int = 3,
+    mad_scale: float = 10.0,
+) -> dict[str, int]:
     store = SnotelSQLiteStore(db_path)
     await store.initialize()
-
-    async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
-        selected_elements = elements or await get_hourly_elements(
-            station_triplet=station_triplet,
-            user_agent=user_agent,
-            awdb_client=client,
-        )
-        if not selected_elements:
-            return 0
-
-        latest_seen = await store.get_latest_timestamp(station_triplet, selected_elements[0])
-        if latest_seen is None:
-            begin_value = await _earliest_hourly_begin_date(client, station_triplet, selected_elements)
-        else:
-            begin_value = _next_hourly_timestamp(latest_seen)
-
-        now_stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        start_date = begin_value.split(" ")[0] if begin_value else now_stamp
-        if start_date > now_stamp:
-            return 0
-        windows = _build_year_windows(start_date, now_stamp)
-
-        return await _sync_hourly_windows(
-            mode="update",
-            client=client,
-            store=store,
-            station_triplet=station_triplet,
-            selected_elements=selected_elements,
-            windows=windows,
-            chunk_size=chunk_size,
-            max_concurrency=max_concurrency,
-            progress=progress,
-            extra_summary=f"begin={start_date} end={now_stamp}",
-        )
+    return await store.null_outliers(
+        station_triplet=station_triplet,
+        duration=_normalize_duration(duration).value,
+        columns=columns,
+        neighbor_span=neighbor_span,
+        mad_scale=mad_scale,
+    )
 
 
 async def clean_hourly_outliers(
@@ -898,11 +1179,10 @@ async def clean_hourly_outliers(
     neighbor_span: int = 3,
     mad_scale: float = 10.0,
 ) -> dict[str, int]:
-    store = SnotelSQLiteStore(db_path)
-    await store.initialize()
-    return await store.null_outliers(
+    return await clean_outliers(
+        db_path=db_path,
         station_triplet=station_triplet,
-        duration="HOURLY",
+        duration=Duration.HOURLY,
         columns=columns,
         neighbor_span=neighbor_span,
         mad_scale=mad_scale,

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -31,13 +32,23 @@ class NWSClient:
         timeout: float = 10.0,
         client: httpx.AsyncClient | None = None,
         cache_ttl_seconds: float = 300.0,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.5,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if not user_agent.strip():
             raise ValueError("user_agent must be non-empty")
+        if max_retries < 0:
+            raise ValueError("max_retries must be >= 0")
+        if retry_backoff_seconds < 0:
+            raise ValueError("retry_backoff_seconds must be >= 0")
 
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.cache_ttl_seconds = cache_ttl_seconds
+        self.max_retries = max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
+        self._sleep = sleep
         self._cache: TTLCache[tuple[str, str, tuple[tuple[str, str], ...] | None], dict[str, Any]] = TTLCache(
             maxsize=1024,
             ttl=max(cache_ttl_seconds, 0.0),
@@ -70,6 +81,24 @@ class NWSClient:
     ) -> tuple[str, str, tuple[tuple[str, str], ...] | None]:
         return (method.upper(), url, tuple(sorted(params.items())) if params else None)
 
+    @staticmethod
+    def _is_retryable_status(status_code: int) -> bool:
+        return status_code == 429 or 500 <= status_code < 600
+
+    def _retry_delay(self, attempt: int, response: httpx.Response | None = None) -> float:
+        if self.retry_backoff_seconds == 0.0:
+            return 0.0
+        if response is not None and response.status_code == 429:
+            retry_after = response.headers.get("Retry-After")
+            if retry_after:
+                try:
+                    parsed = float(retry_after.strip())
+                    if parsed >= 0:
+                        return min(parsed, 10.0)
+                except ValueError:
+                    pass
+        return self.retry_backoff_seconds * (2**attempt)
+
     async def _request_json(
         self,
         method: str,
@@ -89,11 +118,24 @@ class NWSClient:
             if cached is not None:
                 return cached
 
-        try:
-            response = await self.client.request(method=method, url=url, params=params, follow_redirects=True)
-        except httpx.HTTPError as exc:
-            raise NWSAPIError(f"Request failed: {exc}") from exc
+        response: httpx.Response | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = await self.client.request(method=method, url=url, params=params, follow_redirects=True)
+            except httpx.TransportError as exc:
+                if attempt < self.max_retries:
+                    await self._sleep(self._retry_delay(attempt))
+                    continue
+                raise NWSAPIError(f"Request failed: {exc}") from exc
+            except httpx.HTTPError as exc:
+                raise NWSAPIError(f"Request failed: {exc}") from exc
 
+            if self._is_retryable_status(response.status_code) and attempt < self.max_retries:
+                await self._sleep(self._retry_delay(attempt, response))
+                continue
+            break
+
+        assert response is not None
         if response.status_code >= 400:
             detail = None
             try:
