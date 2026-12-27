@@ -1,0 +1,10 @@
+# Hourly cron alternative to systemd timer (install with `crontab -e`).
+# Loads deploy/.env, runs the overlap-safe publisher, and appends logs to ~/weatherstation-publish.log.
+
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+
+0 * * * * cd /home/pi/WeatherStation && set -a && source deploy/.env && set +a && /home/pi/WeatherStation/.venv/bin/python -m weatherstation.publish --push >> /home/pi/weatherstation-publish.log 2>&1
+
+# Optional 15-minute cadence with unchanged-snapshot skipping and hourly heartbeat:
+# */15 * * * * cd /home/pi/WeatherStation && set -a && source deploy/.env && set +a && /home/pi/WeatherStation/.venv/bin/python -m weatherstation.publish --push --skip-if-unchanged --heartbeat-minutes 60 >> /home/pi/weatherstation-publish.log 2>&1

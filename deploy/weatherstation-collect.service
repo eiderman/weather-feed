@@ -1,0 +1,24 @@
+[Unit]
+Description=Old Blewett Pass WeatherStation Snapshot Collector & Publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/WeatherStation
+EnvironmentFile=/home/pi/WeatherStation/deploy/.env
+ExecStart=/home/pi/WeatherStation/.venv/bin/python -m weatherstation.publish --push
+# Exit code 75 (EX_TEMPFAIL) indicates another run already held the flock lockfile.
+SuccessExitStatus=75
+TimeoutStartSec=180
+Nice=10
+IOSchedulingClass=idle
+
+# Lean hardening suitable for Raspberry Pi Zero 2 W
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

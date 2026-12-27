@@ -18,6 +18,7 @@ venv/
 *.sqlite-wal
 *.db
 weather_snapshot.json
+deploy/.env
 
 # OS / editor
 .DS_Store
