@@ -8,6 +8,8 @@ from typing import Any
 
 import httpx
 
+from weatherstation_units import Length
+
 from .exceptions import OpenMeteoAPIError
 from .models import AirQualityResponse, ForecastResponse
 
@@ -66,10 +68,11 @@ AIR_QUALITY_VARIABLES: tuple[str, ...] = (
 )
 
 
-def _format_elevation(elevation_m: float | int) -> str:
-    if isinstance(elevation_m, int) or float(elevation_m).is_integer():
-        return str(int(elevation_m))
-    return str(elevation_m)
+def _format_elevation(elevation: Length | float | int) -> str:
+    meters = elevation.m if isinstance(elevation, Length) else float(elevation)
+    if meters.is_integer():
+        return str(int(meters))
+    return f"{meters:.2f}".rstrip("0").rstrip(".")
 
 
 class OpenMeteoClient:
@@ -187,29 +190,29 @@ class OpenMeteoClient:
         latitude: float,
         longitude: float,
         *,
-        elevation_m: float | int | None = None,
+        elevation: Length | float | int | None = None,
         timezone: str = "auto",
         models: str = "best_match",
         forecast_days: int = 7,
     ) -> ForecastResponse:
-        """Fetch elevation-adjusted current, hourly, and daily forecast data."""
+        """Fetch elevation-adjusted current, hourly, and daily forecast data in canonical metric units."""
         if forecast_days < 1 or forecast_days > 16:
             raise ValueError("forecast_days must be between 1 and 16")
 
         params: dict[str, str] = {
             "latitude": str(latitude),
             "longitude": str(longitude),
-            "temperature_unit": "fahrenheit",
-            "wind_speed_unit": "mph",
-            "precipitation_unit": "inch",
+            "temperature_unit": "celsius",
+            "wind_speed_unit": "ms",
+            "precipitation_unit": "mm",
             "timezone": timezone,
             "forecast_days": str(forecast_days),
             "current": ",".join(CURRENT_AND_HOURLY_VARIABLES),
             "hourly": ",".join(CURRENT_AND_HOURLY_VARIABLES),
             "daily": ",".join(DAILY_VARIABLES),
         }
-        if elevation_m is not None:
-            params["elevation"] = _format_elevation(elevation_m)
+        if elevation is not None:
+            params["elevation"] = _format_elevation(elevation)
         if models:
             params["models"] = models
 

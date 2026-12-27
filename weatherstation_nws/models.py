@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
+from weatherstation_units import Length, Temperature
 
 if TYPE_CHECKING:
     from .client import NWSClient
@@ -38,6 +39,10 @@ class ForecastPeriod(_NWSModel):
     short_forecast: str | None = None
     detailed_forecast: str | None = None
 
+    @property
+    def temperature_quantity(self) -> Temperature | None:
+        return Temperature.from_optional(self.temperature, self.temperature_unit)
+
     @classmethod
     def from_api(cls, payload: dict[str, Any]) -> "ForecastPeriod":
         pop = payload.get("probabilityOfPrecipitation") or {}
@@ -67,6 +72,10 @@ class Forecast(_NWSModel):
     elevation_unit_code: str | None = None
     elevation_value: float | None = None
     periods: list[ForecastPeriod]
+
+    @property
+    def elevation(self) -> Length | None:
+        return Length.from_optional(self.elevation_value, self.elevation_unit_code)
 
     @classmethod
     def from_api(cls, payload: dict[str, Any]) -> "Forecast":

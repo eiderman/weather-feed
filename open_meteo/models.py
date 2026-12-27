@@ -1,4 +1,4 @@
-"""Typed frozen models and unit/timestamp helpers for Open-Meteo responses."""
+"""Typed frozen models and timestamp helpers for Open-Meteo responses."""
 
 from __future__ import annotations
 
@@ -7,9 +7,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-METERS_TO_FEET = 3.280839895013123
-METERS_TO_INCHES = 39.37007874015748
-CM_TO_INCHES = 1.0 / 2.54
+from weatherstation_units import Length, Speed, Temperature
 
 WMO_WEATHER_CODES: dict[int, str] = {
     0: "Clear sky",
@@ -41,20 +39,6 @@ WMO_WEATHER_CODES: dict[int, str] = {
     96: "Thunderstorm with slight hail",
     99: "Thunderstorm with heavy hail",
 }
-
-
-def meters_to_feet(value: float | None) -> float | None:
-    """Convert meters to feet, preserving None."""
-    if value is None:
-        return None
-    return value * METERS_TO_FEET
-
-
-def meters_to_inches(value: float | None) -> float | None:
-    """Convert meters to inches, preserving None."""
-    if value is None:
-        return None
-    return value * METERS_TO_INCHES
 
 
 def describe_weather_code(code: int | None) -> str | None:
@@ -106,27 +90,9 @@ def _as_int(value: Any) -> int | None:
     return int(value)
 
 
-def _as_length_m(value: Any, unit: str | None) -> float | None:
-    parsed = _as_float(value)
-    if parsed is None:
-        return None
-    normalized = (unit or "m").strip().lower()
-    if normalized in {"ft", "feet", "foot"}:
-        return parsed / METERS_TO_FEET
-    if normalized in {"in", "inch", "inches"}:
-        return parsed / METERS_TO_INCHES
-    if normalized == "cm":
-        return parsed / 100.0
-    return parsed
-
-
-def _as_snowfall_in(value: Any, unit: str | None) -> float | None:
-    parsed = _as_float(value)
-    if parsed is None:
-        return None
-    if unit and unit.strip().lower() == "cm":
-        return parsed * CM_TO_INCHES
-    return parsed
+def _unit(units: dict[str, Any], key: str, default: str) -> str:
+    raw = units.get(key)
+    return raw if isinstance(raw, str) and raw.strip() else default
 
 
 def _series_item(block: dict[str, Any], key: str, index: int) -> Any:
@@ -136,43 +102,35 @@ def _series_item(block: dict[str, Any], key: str, index: int) -> Any:
     return values[index]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CurrentWeather:
-    """Current elevation-adjusted weather conditions from Open-Meteo."""
+    """Current elevation-adjusted weather conditions from Open-Meteo (canonical metric quantities)."""
 
     time: datetime
     interval_seconds: int | None = None
-    temperature_f: float | None = None
-    apparent_temperature_f: float | None = None
-    relative_humidity_pct: float | None = None
-    dew_point_f: float | None = None
-    wind_speed_mph: float | None = None
-    wind_gusts_mph: float | None = None
-    wind_direction_deg: float | None = None
-    precipitation_in: float | None = None
-    precipitation_probability_pct: float | None = None
-    snowfall_in: float | None = None
-    snow_depth_m: float | None = None
-    freezing_level_height_m: float | None = None
-    cloud_cover_pct: float | None = None
-    cloud_cover_low_pct: float | None = None
-    cloud_cover_mid_pct: float | None = None
-    cloud_cover_high_pct: float | None = None
-    shortwave_radiation_wm2: float | None = None
-    direct_radiation_wm2: float | None = None
-    direct_normal_irradiance_wm2: float | None = None
+    temperature: Temperature | None = None
+    apparent_temperature: Temperature | None = None
+    relative_humidity: float | None = None  # %
+    dew_point: Temperature | None = None
+    wind_speed: Speed | None = None
+    wind_gusts: Speed | None = None
+    wind_direction: float | None = None  # degrees (0-360)
+    precipitation: Length | None = None
+    precipitation_probability: float | None = None  # %
+    snowfall: Length | None = None
+    snow_depth: Length | None = None
+    freezing_level_height: Length | None = None
+    cloud_cover: float | None = None  # %
+    cloud_cover_low: float | None = None  # %
+    cloud_cover_mid: float | None = None  # %
+    cloud_cover_high: float | None = None  # %
+    shortwave_radiation: float | None = None  # W/m²
+    direct_radiation: float | None = None  # W/m²
+    direct_normal_irradiance: float | None = None  # W/m²
     uv_index: float | None = None
     uv_index_clear_sky: float | None = None
-    wet_bulb_temperature_f: float | None = None
+    wet_bulb_temperature: Temperature | None = None
     weather_code: int | None = None
-
-    @property
-    def freezing_level_height_ft(self) -> float | None:
-        return meters_to_feet(self.freezing_level_height_m)
-
-    @property
-    def snow_depth_in(self) -> float | None:
-        return meters_to_inches(self.snow_depth_m)
 
     @property
     def weather_description(self) -> str | None:
@@ -192,91 +150,100 @@ class CurrentWeather:
         return cls(
             time=parse_open_meteo_timestamp(raw_time, tz),
             interval_seconds=_as_int(block.get("interval")),
-            temperature_f=_as_float(block.get("temperature_2m")),
-            apparent_temperature_f=_as_float(block.get("apparent_temperature")),
-            relative_humidity_pct=_as_float(block.get("relative_humidity_2m")),
-            dew_point_f=_as_float(block.get("dew_point_2m")),
-            wind_speed_mph=_as_float(block.get("wind_speed_10m")),
-            wind_gusts_mph=_as_float(block.get("wind_gusts_10m")),
-            wind_direction_deg=_as_float(block.get("wind_direction_10m")),
-            precipitation_in=_as_float(block.get("precipitation")),
-            precipitation_probability_pct=_as_float(block.get("precipitation_probability")),
-            snowfall_in=_as_snowfall_in(block.get("snowfall"), units.get("snowfall")),
-            snow_depth_m=_as_length_m(block.get("snow_depth"), units.get("snow_depth")),
-            freezing_level_height_m=_as_length_m(
-                block.get("freezing_level_height"),
-                units.get("freezing_level_height"),
+            temperature=Temperature.from_optional(
+                block.get("temperature_2m"), _unit(units, "temperature_2m", "°C")
             ),
-            cloud_cover_pct=_as_float(block.get("cloud_cover")),
-            cloud_cover_low_pct=_as_float(block.get("cloud_cover_low")),
-            cloud_cover_mid_pct=_as_float(block.get("cloud_cover_mid")),
-            cloud_cover_high_pct=_as_float(block.get("cloud_cover_high")),
-            shortwave_radiation_wm2=_as_float(block.get("shortwave_radiation")),
-            direct_radiation_wm2=_as_float(block.get("direct_radiation")),
-            direct_normal_irradiance_wm2=_as_float(block.get("direct_normal_irradiance")),
+            apparent_temperature=Temperature.from_optional(
+                block.get("apparent_temperature"), _unit(units, "apparent_temperature", "°C")
+            ),
+            relative_humidity=_as_float(block.get("relative_humidity_2m")),
+            dew_point=Temperature.from_optional(
+                block.get("dew_point_2m"), _unit(units, "dew_point_2m", "°C")
+            ),
+            wind_speed=Speed.from_optional(
+                block.get("wind_speed_10m"), _unit(units, "wind_speed_10m", "m/s")
+            ),
+            wind_gusts=Speed.from_optional(
+                block.get("wind_gusts_10m"), _unit(units, "wind_gusts_10m", "m/s")
+            ),
+            wind_direction=_as_float(block.get("wind_direction_10m")),
+            precipitation=Length.from_optional(
+                block.get("precipitation"), _unit(units, "precipitation", "mm")
+            ),
+            precipitation_probability=_as_float(block.get("precipitation_probability")),
+            snowfall=Length.from_optional(
+                block.get("snowfall"), _unit(units, "snowfall", "cm")
+            ),
+            snow_depth=Length.from_optional(
+                block.get("snow_depth"), _unit(units, "snow_depth", "m")
+            ),
+            freezing_level_height=Length.from_optional(
+                block.get("freezing_level_height"), _unit(units, "freezing_level_height", "m")
+            ),
+            cloud_cover=_as_float(block.get("cloud_cover")),
+            cloud_cover_low=_as_float(block.get("cloud_cover_low")),
+            cloud_cover_mid=_as_float(block.get("cloud_cover_mid")),
+            cloud_cover_high=_as_float(block.get("cloud_cover_high")),
+            shortwave_radiation=_as_float(block.get("shortwave_radiation")),
+            direct_radiation=_as_float(block.get("direct_radiation")),
+            direct_normal_irradiance=_as_float(block.get("direct_normal_irradiance")),
             uv_index=_as_float(block.get("uv_index")),
             uv_index_clear_sky=_as_float(block.get("uv_index_clear_sky")),
-            wet_bulb_temperature_f=_as_float(block.get("wet_bulb_temperature_2m")),
+            wet_bulb_temperature=Temperature.from_optional(
+                block.get("wet_bulb_temperature_2m"), _unit(units, "wet_bulb_temperature_2m", "°C")
+            ),
             weather_code=_as_int(block.get("weather_code")),
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HourlyForecastPoint:
-    """Single hourly forecast point from Open-Meteo."""
+    """Single hourly forecast point from Open-Meteo (canonical metric quantities)."""
 
     time: datetime
-    temperature_f: float | None = None
-    apparent_temperature_f: float | None = None
-    relative_humidity_pct: float | None = None
-    dew_point_f: float | None = None
-    wind_speed_mph: float | None = None
-    wind_gusts_mph: float | None = None
-    wind_direction_deg: float | None = None
-    precipitation_in: float | None = None
-    precipitation_probability_pct: float | None = None
-    snowfall_in: float | None = None
-    snow_depth_m: float | None = None
-    freezing_level_height_m: float | None = None
-    cloud_cover_pct: float | None = None
-    cloud_cover_low_pct: float | None = None
-    cloud_cover_mid_pct: float | None = None
-    cloud_cover_high_pct: float | None = None
-    shortwave_radiation_wm2: float | None = None
-    direct_radiation_wm2: float | None = None
-    direct_normal_irradiance_wm2: float | None = None
+    temperature: Temperature | None = None
+    apparent_temperature: Temperature | None = None
+    relative_humidity: float | None = None  # %
+    dew_point: Temperature | None = None
+    wind_speed: Speed | None = None
+    wind_gusts: Speed | None = None
+    wind_direction: float | None = None  # degrees (0-360)
+    precipitation: Length | None = None
+    precipitation_probability: float | None = None  # %
+    snowfall: Length | None = None
+    snow_depth: Length | None = None
+    freezing_level_height: Length | None = None
+    cloud_cover: float | None = None  # %
+    cloud_cover_low: float | None = None  # %
+    cloud_cover_mid: float | None = None  # %
+    cloud_cover_high: float | None = None  # %
+    shortwave_radiation: float | None = None  # W/m²
+    direct_radiation: float | None = None  # W/m²
+    direct_normal_irradiance: float | None = None  # W/m²
     uv_index: float | None = None
     uv_index_clear_sky: float | None = None
-    wet_bulb_temperature_f: float | None = None
+    wet_bulb_temperature: Temperature | None = None
     weather_code: int | None = None
-
-    @property
-    def freezing_level_height_ft(self) -> float | None:
-        return meters_to_feet(self.freezing_level_height_m)
-
-    @property
-    def snow_depth_in(self) -> float | None:
-        return meters_to_inches(self.snow_depth_m)
 
     @property
     def weather_description(self) -> str | None:
         return describe_weather_code(self.weather_code)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DailyForecastPoint:
-    """Single daily forecast summary from Open-Meteo."""
+    """Single daily forecast summary from Open-Meteo (canonical metric quantities)."""
 
     date: date
-    temperature_max_f: float | None = None
-    temperature_min_f: float | None = None
-    apparent_temperature_max_f: float | None = None
-    apparent_temperature_min_f: float | None = None
-    precipitation_sum_in: float | None = None
-    snowfall_sum_in: float | None = None
-    precipitation_probability_max_pct: float | None = None
-    wind_speed_max_mph: float | None = None
-    wind_gusts_max_mph: float | None = None
+    temperature_max: Temperature | None = None
+    temperature_min: Temperature | None = None
+    apparent_temperature_max: Temperature | None = None
+    apparent_temperature_min: Temperature | None = None
+    precipitation_sum: Length | None = None
+    snowfall_sum: Length | None = None
+    precipitation_probability_max: float | None = None  # %
+    wind_speed_max: Speed | None = None
+    wind_gusts_max: Speed | None = None
     uv_index_max: float | None = None
     uv_index_clear_sky_max: float | None = None
     sunrise: datetime | None = None
@@ -288,23 +255,19 @@ class DailyForecastPoint:
         return describe_weather_code(self.weather_code)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ForecastResponse:
     """Parsed Open-Meteo /v1/forecast response."""
 
     latitude: float
     longitude: float
-    elevation_m: float | None
+    elevation: Length | None
     timezone: str | None
     timezone_abbreviation: str | None
     utc_offset_seconds: int | None
     current: CurrentWeather | None
     hourly: tuple[HourlyForecastPoint, ...]
     daily: tuple[DailyForecastPoint, ...]
-
-    @property
-    def elevation_ft(self) -> float | None:
-        return meters_to_feet(self.elevation_m)
 
     @classmethod
     def from_api(cls, payload: dict[str, Any]) -> "ForecastResponse":
@@ -326,58 +289,75 @@ class ForecastResponse:
         if isinstance(hourly_block, dict):
             times = hourly_block.get("time")
             if isinstance(times, list):
-                snowfall_unit = hourly_units.get("snowfall")
-                snow_depth_unit = hourly_units.get("snow_depth")
-                fzl_unit = hourly_units.get("freezing_level_height")
+                temp_unit = _unit(hourly_units, "temperature_2m", "°C")
+                apparent_unit = _unit(hourly_units, "apparent_temperature", temp_unit)
+                dew_unit = _unit(hourly_units, "dew_point_2m", temp_unit)
+                wet_bulb_unit = _unit(hourly_units, "wet_bulb_temperature_2m", temp_unit)
+                wind_unit = _unit(hourly_units, "wind_speed_10m", "m/s")
+                gust_unit = _unit(hourly_units, "wind_gusts_10m", wind_unit)
+                precip_unit = _unit(hourly_units, "precipitation", "mm")
+                snowfall_unit = _unit(hourly_units, "snowfall", "cm")
+                snow_depth_unit = _unit(hourly_units, "snow_depth", "m")
+                fzl_unit = _unit(hourly_units, "freezing_level_height", "m")
                 for idx, raw_time in enumerate(times):
                     if not isinstance(raw_time, str):
                         continue
                     hourly_points.append(
                         HourlyForecastPoint(
                             time=parse_open_meteo_timestamp(raw_time, tz),
-                            temperature_f=_as_float(_series_item(hourly_block, "temperature_2m", idx)),
-                            apparent_temperature_f=_as_float(
-                                _series_item(hourly_block, "apparent_temperature", idx)
+                            temperature=Temperature.from_optional(
+                                _series_item(hourly_block, "temperature_2m", idx), temp_unit
                             ),
-                            relative_humidity_pct=_as_float(
+                            apparent_temperature=Temperature.from_optional(
+                                _series_item(hourly_block, "apparent_temperature", idx), apparent_unit
+                            ),
+                            relative_humidity=_as_float(
                                 _series_item(hourly_block, "relative_humidity_2m", idx)
                             ),
-                            dew_point_f=_as_float(_series_item(hourly_block, "dew_point_2m", idx)),
-                            wind_speed_mph=_as_float(_series_item(hourly_block, "wind_speed_10m", idx)),
-                            wind_gusts_mph=_as_float(_series_item(hourly_block, "wind_gusts_10m", idx)),
-                            wind_direction_deg=_as_float(_series_item(hourly_block, "wind_direction_10m", idx)),
-                            precipitation_in=_as_float(_series_item(hourly_block, "precipitation", idx)),
-                            precipitation_probability_pct=_as_float(
+                            dew_point=Temperature.from_optional(
+                                _series_item(hourly_block, "dew_point_2m", idx), dew_unit
+                            ),
+                            wind_speed=Speed.from_optional(
+                                _series_item(hourly_block, "wind_speed_10m", idx), wind_unit
+                            ),
+                            wind_gusts=Speed.from_optional(
+                                _series_item(hourly_block, "wind_gusts_10m", idx), gust_unit
+                            ),
+                            wind_direction=_as_float(_series_item(hourly_block, "wind_direction_10m", idx)),
+                            precipitation=Length.from_optional(
+                                _series_item(hourly_block, "precipitation", idx), precip_unit
+                            ),
+                            precipitation_probability=_as_float(
                                 _series_item(hourly_block, "precipitation_probability", idx)
                             ),
-                            snowfall_in=_as_snowfall_in(
+                            snowfall=Length.from_optional(
                                 _series_item(hourly_block, "snowfall", idx), snowfall_unit
                             ),
-                            snow_depth_m=_as_length_m(
+                            snow_depth=Length.from_optional(
                                 _series_item(hourly_block, "snow_depth", idx), snow_depth_unit
                             ),
-                            freezing_level_height_m=_as_length_m(
+                            freezing_level_height=Length.from_optional(
                                 _series_item(hourly_block, "freezing_level_height", idx), fzl_unit
                             ),
-                            cloud_cover_pct=_as_float(_series_item(hourly_block, "cloud_cover", idx)),
-                            cloud_cover_low_pct=_as_float(_series_item(hourly_block, "cloud_cover_low", idx)),
-                            cloud_cover_mid_pct=_as_float(_series_item(hourly_block, "cloud_cover_mid", idx)),
-                            cloud_cover_high_pct=_as_float(_series_item(hourly_block, "cloud_cover_high", idx)),
-                            shortwave_radiation_wm2=_as_float(
+                            cloud_cover=_as_float(_series_item(hourly_block, "cloud_cover", idx)),
+                            cloud_cover_low=_as_float(_series_item(hourly_block, "cloud_cover_low", idx)),
+                            cloud_cover_mid=_as_float(_series_item(hourly_block, "cloud_cover_mid", idx)),
+                            cloud_cover_high=_as_float(_series_item(hourly_block, "cloud_cover_high", idx)),
+                            shortwave_radiation=_as_float(
                                 _series_item(hourly_block, "shortwave_radiation", idx)
                             ),
-                            direct_radiation_wm2=_as_float(
+                            direct_radiation=_as_float(
                                 _series_item(hourly_block, "direct_radiation", idx)
                             ),
-                            direct_normal_irradiance_wm2=_as_float(
+                            direct_normal_irradiance=_as_float(
                                 _series_item(hourly_block, "direct_normal_irradiance", idx)
                             ),
                             uv_index=_as_float(_series_item(hourly_block, "uv_index", idx)),
                             uv_index_clear_sky=_as_float(
                                 _series_item(hourly_block, "uv_index_clear_sky", idx)
                             ),
-                            wet_bulb_temperature_f=_as_float(
-                                _series_item(hourly_block, "wet_bulb_temperature_2m", idx)
+                            wet_bulb_temperature=Temperature.from_optional(
+                                _series_item(hourly_block, "wet_bulb_temperature_2m", idx), wet_bulb_unit
                             ),
                             weather_code=_as_int(_series_item(hourly_block, "weather_code", idx)),
                         )
@@ -389,7 +369,14 @@ class ForecastResponse:
         if isinstance(daily_block, dict):
             dates = daily_block.get("time")
             if isinstance(dates, list):
-                snowfall_sum_unit = daily_units.get("snowfall_sum")
+                tmax_unit = _unit(daily_units, "temperature_2m_max", "°C")
+                tmin_unit = _unit(daily_units, "temperature_2m_min", tmax_unit)
+                amax_unit = _unit(daily_units, "apparent_temperature_max", tmax_unit)
+                amin_unit = _unit(daily_units, "apparent_temperature_min", tmin_unit)
+                precip_sum_unit = _unit(daily_units, "precipitation_sum", "mm")
+                snowfall_sum_unit = _unit(daily_units, "snowfall_sum", "cm")
+                wmax_unit = _unit(daily_units, "wind_speed_10m_max", "m/s")
+                gmax_unit = _unit(daily_units, "wind_gusts_10m_max", wmax_unit)
                 for idx, raw_date in enumerate(dates):
                     if not isinstance(raw_date, str):
                         continue
@@ -398,23 +385,33 @@ class ForecastResponse:
                     daily_points.append(
                         DailyForecastPoint(
                             date=date.fromisoformat(raw_date.strip()),
-                            temperature_max_f=_as_float(_series_item(daily_block, "temperature_2m_max", idx)),
-                            temperature_min_f=_as_float(_series_item(daily_block, "temperature_2m_min", idx)),
-                            apparent_temperature_max_f=_as_float(
-                                _series_item(daily_block, "apparent_temperature_max", idx)
+                            temperature_max=Temperature.from_optional(
+                                _series_item(daily_block, "temperature_2m_max", idx), tmax_unit
                             ),
-                            apparent_temperature_min_f=_as_float(
-                                _series_item(daily_block, "apparent_temperature_min", idx)
+                            temperature_min=Temperature.from_optional(
+                                _series_item(daily_block, "temperature_2m_min", idx), tmin_unit
                             ),
-                            precipitation_sum_in=_as_float(_series_item(daily_block, "precipitation_sum", idx)),
-                            snowfall_sum_in=_as_snowfall_in(
+                            apparent_temperature_max=Temperature.from_optional(
+                                _series_item(daily_block, "apparent_temperature_max", idx), amax_unit
+                            ),
+                            apparent_temperature_min=Temperature.from_optional(
+                                _series_item(daily_block, "apparent_temperature_min", idx), amin_unit
+                            ),
+                            precipitation_sum=Length.from_optional(
+                                _series_item(daily_block, "precipitation_sum", idx), precip_sum_unit
+                            ),
+                            snowfall_sum=Length.from_optional(
                                 _series_item(daily_block, "snowfall_sum", idx), snowfall_sum_unit
                             ),
-                            precipitation_probability_max_pct=_as_float(
+                            precipitation_probability_max=_as_float(
                                 _series_item(daily_block, "precipitation_probability_max", idx)
                             ),
-                            wind_speed_max_mph=_as_float(_series_item(daily_block, "wind_speed_10m_max", idx)),
-                            wind_gusts_max_mph=_as_float(_series_item(daily_block, "wind_gusts_10m_max", idx)),
+                            wind_speed_max=Speed.from_optional(
+                                _series_item(daily_block, "wind_speed_10m_max", idx), wmax_unit
+                            ),
+                            wind_gusts_max=Speed.from_optional(
+                                _series_item(daily_block, "wind_gusts_10m_max", idx), gmax_unit
+                            ),
                             uv_index_max=_as_float(_series_item(daily_block, "uv_index_max", idx)),
                             uv_index_clear_sky_max=_as_float(
                                 _series_item(daily_block, "uv_index_clear_sky_max", idx)
@@ -436,7 +433,7 @@ class ForecastResponse:
         return cls(
             latitude=float(payload["latitude"]),
             longitude=float(payload["longitude"]),
-            elevation_m=_as_float(payload.get("elevation")),
+            elevation=Length.from_optional(payload.get("elevation"), "m"),
             timezone=tz_name,
             timezone_abbreviation=payload.get("timezone_abbreviation"),
             utc_offset_seconds=utc_offset,
@@ -446,35 +443,31 @@ class ForecastResponse:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AirQualityPoint:
-    """Single current or hourly air-quality observation/forecast point from Open-Meteo."""
+    """Single current or hourly air-quality point from Open-Meteo (µg/m³ for particulates/gases)."""
 
     time: datetime
     us_aqi: float | None = None
-    pm2_5_ugm3: float | None = None
-    pm10_ugm3: float | None = None
-    ozone_ugm3: float | None = None
-    dust_ugm3: float | None = None
+    pm2_5: float | None = None  # µg/m³
+    pm10: float | None = None  # µg/m³
+    ozone: float | None = None  # µg/m³
+    dust: float | None = None  # µg/m³
     interval_seconds: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AirQualityResponse:
     """Parsed Open-Meteo /v1/air-quality response."""
 
     latitude: float
     longitude: float
-    elevation_m: float | None
+    elevation: Length | None
     timezone: str | None
     timezone_abbreviation: str | None
     utc_offset_seconds: int | None
     current: AirQualityPoint | None
     hourly: tuple[AirQualityPoint, ...]
-
-    @property
-    def elevation_ft(self) -> float | None:
-        return meters_to_feet(self.elevation_m)
 
     @classmethod
     def from_api(cls, payload: dict[str, Any]) -> "AirQualityResponse":
@@ -488,10 +481,10 @@ class AirQualityResponse:
             current = AirQualityPoint(
                 time=parse_open_meteo_timestamp(current_block["time"], tz),
                 us_aqi=_as_float(current_block.get("us_aqi")),
-                pm2_5_ugm3=_as_float(current_block.get("pm2_5")),
-                pm10_ugm3=_as_float(current_block.get("pm10")),
-                ozone_ugm3=_as_float(current_block.get("ozone")),
-                dust_ugm3=_as_float(current_block.get("dust")),
+                pm2_5=_as_float(current_block.get("pm2_5")),
+                pm10=_as_float(current_block.get("pm10")),
+                ozone=_as_float(current_block.get("ozone")),
+                dust=_as_float(current_block.get("dust")),
                 interval_seconds=_as_int(current_block.get("interval")),
             )
 
@@ -507,17 +500,17 @@ class AirQualityResponse:
                         AirQualityPoint(
                             time=parse_open_meteo_timestamp(raw_time, tz),
                             us_aqi=_as_float(_series_item(hourly_block, "us_aqi", idx)),
-                            pm2_5_ugm3=_as_float(_series_item(hourly_block, "pm2_5", idx)),
-                            pm10_ugm3=_as_float(_series_item(hourly_block, "pm10", idx)),
-                            ozone_ugm3=_as_float(_series_item(hourly_block, "ozone", idx)),
-                            dust_ugm3=_as_float(_series_item(hourly_block, "dust", idx)),
+                            pm2_5=_as_float(_series_item(hourly_block, "pm2_5", idx)),
+                            pm10=_as_float(_series_item(hourly_block, "pm10", idx)),
+                            ozone=_as_float(_series_item(hourly_block, "ozone", idx)),
+                            dust=_as_float(_series_item(hourly_block, "dust", idx)),
                         )
                     )
 
         return cls(
             latitude=float(payload["latitude"]),
             longitude=float(payload["longitude"]),
-            elevation_m=_as_float(payload.get("elevation")),
+            elevation=Length.from_optional(payload.get("elevation"), "m"),
             timezone=tz_name,
             timezone_abbreviation=payload.get("timezone_abbreviation"),
             utc_offset_seconds=utc_offset,

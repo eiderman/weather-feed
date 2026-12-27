@@ -10,11 +10,12 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, field_validator
+from weatherstation_units import Length
 
 ENV_PREFIX = "WEATHERSTATION_"
 
 _TUPLE_FIELDS = frozenset({"nws_alert_zones", "nws_snow_zones"})
-_INT_FIELDS = frozenset({"elevation_ft", "elevation_m", "snow_level_threshold_ft", "cadence_minutes"})
+_INT_FIELDS = frozenset({"elevation_m", "snow_level_threshold_m", "cadence_minutes"})
 _FLOAT_FIELDS = frozenset({"latitude", "longitude"})
 _STR_FIELDS = frozenset(
     {
@@ -35,16 +36,23 @@ class SiteConfig(BaseModel):
     site_name: str = "Old Blewett Pass"
     latitude: float = 47.3482
     longitude: float = -120.6734
-    elevation_ft: int = 4290
     elevation_m: int = 1308
     timezone: str = "America/Los_Angeles"
     nws_alert_zones: tuple[str, ...] = ("WAZ523", "WAZ048")
     nws_snow_zones: tuple[str, ...] = ("WAZ523", "WAZ048")
-    snow_level_threshold_ft: int = 5000
+    snow_level_threshold_m: int = 1524
     snotel_triplet: str = "352:WA:SNTL"
     cwop_station_id: str = "GW3895"
     madis_station_id: str = "G3895"
     cadence_minutes: int = 60
+
+    @property
+    def elevation(self) -> Length:
+        return Length.from_m(self.elevation_m)
+
+    @property
+    def snow_level_threshold(self) -> Length:
+        return Length.from_m(self.snow_level_threshold_m)
 
     @field_validator("timezone")
     @classmethod

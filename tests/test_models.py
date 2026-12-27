@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from weatherstation_nws.models import (
     Alert,
     Forecast,
@@ -62,8 +64,12 @@ def test_forecast_parsing() -> None:
     }
     forecast = Forecast.from_api(payload)
     assert forecast.units == "us"
+    assert forecast.elevation is not None
+    assert forecast.elevation.m == pytest.approx(365.1)
     assert len(forecast.periods) == 1
     assert forecast.periods[0].name == "Today"
+    assert forecast.periods[0].temperature_quantity is not None
+    assert forecast.periods[0].temperature_quantity.c == pytest.approx(5.0)
 
 
 def test_alert_collection_parsing() -> None:

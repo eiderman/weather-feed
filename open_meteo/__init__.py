@@ -18,8 +18,6 @@ from .models import (
     ForecastResponse,
     HourlyForecastPoint,
     describe_weather_code,
-    meters_to_feet,
-    meters_to_inches,
     parse_open_meteo_timestamp,
     resolve_open_meteo_timezone,
 )
@@ -40,8 +38,6 @@ __all__ = [
     "OpenMeteoAPIError",
     "OpenMeteoClient",
     "describe_weather_code",
-    "meters_to_feet",
-    "meters_to_inches",
     "parse_open_meteo_timestamp",
     "resolve_open_meteo_timezone",
 ]
