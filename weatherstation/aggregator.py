@@ -856,38 +856,55 @@ async def _fetch_nws_and_cwop_bundle(
     now_utc: datetime,
     timeout: float,
 ) -> tuple[NWSFusionResult | BaseException | None, SurfaceObservation | BaseException | None]:
-    """Fetch NWS border-zone fusion and optional CWOP observation sharing one NWSClient."""
+    """Fetch optional NWS zone fusion and optional CWOP observation sharing one NWSClient."""
+    nws_enabled = bool(config.nws_alert_zones or config.nws_snow_zones)
     cwop_station = config.effective_cwop_station_id
+    if not nws_enabled and not cwop_station:
+        return None, None
 
     async def _run(
         active_client: NWSClient,
-    ) -> tuple[NWSFusionResult | BaseException, SurfaceObservation | BaseException | None]:
-        nws_task = asyncio.wait_for(
-            fetch_nws_fusion(
-                active_client,
-                alert_zones=config.nws_alert_zones,
-                snow_zones=config.nws_snow_zones,
-                snow_level_threshold_m=float(config.snow_level_threshold_m),
-                now=now_utc,
-            ),
-            timeout=timeout,
+    ) -> tuple[NWSFusionResult | BaseException | None, SurfaceObservation | BaseException | None]:
+        nws_task = (
+            asyncio.wait_for(
+                fetch_nws_fusion(
+                    active_client,
+                    alert_zones=config.nws_alert_zones,
+                    snow_zones=config.nws_snow_zones,
+                    snow_level_threshold_m=float(config.snow_level_threshold_m),
+                    now=now_utc,
+                ),
+                timeout=timeout,
+            )
+            if nws_enabled
+            else None
         )
-        if not cwop_station:
+        cwop_task = (
+            asyncio.wait_for(
+                fetch_cwop_observation(
+                    active_client,
+                    cwop_station,
+                    now=now_utc,
+                ),
+                timeout=timeout,
+            )
+            if cwop_station
+            else None
+        )
+
+        if nws_task is not None and cwop_task is not None:
+            nws_res, cwop_res = await asyncio.gather(nws_task, cwop_task, return_exceptions=True)
+            return nws_res, cwop_res
+        if nws_task is not None:
             try:
                 return await nws_task, None
             except BaseException as exc:
                 return exc, None
-
-        cwop_task = asyncio.wait_for(
-            fetch_cwop_observation(
-                active_client,
-                cwop_station,
-                now=now_utc,
-            ),
-            timeout=timeout,
-        )
-        nws_res, cwop_res = await asyncio.gather(nws_task, cwop_task, return_exceptions=True)
-        return nws_res, cwop_res
+        assert cwop_task is not None
+        try:
+            return None, await cwop_task
+        except BaseException as exc:
+            return None, exc
 
     if nws_client is not None:
         return await _run(nws_client)
@@ -1118,11 +1135,17 @@ async def build_weather_snapshot(
         air_quality_section = None
 
     # --- NWS & CWOP ---
+    nws_enabled = bool(cfg.nws_alert_zones or cfg.nws_snow_zones)
     nws_raw, cwop_raw = nws_cwop_result
     nws_alerts = []
     nws_zones = {}
 
-    if nws_raw is None:
+    if not nws_enabled:
+        source_status["nws"] = SourceStatus(
+            status="disabled",
+            fetched_at_utc=generated_at_utc,
+        )
+    elif nws_raw is None:
         source_status["nws"] = SourceStatus(
             status="disabled",
             fetched_at_utc=generated_at_utc,

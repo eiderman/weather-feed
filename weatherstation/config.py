@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator
 from weatherstation_units import Length
 
 ENV_PREFIX = "WEATHERSTATION_"
@@ -35,9 +35,9 @@ def _parse_bool_env(raw: str) -> bool:
 class SiteConfig(BaseModel):
     """Location-driven site configuration.
 
-    Open-Meteo and at least one NWS zone (`nws_alert_zones` or `nws_snow_zones`) are required.
-    All other sources (SNOTEL, CWOP/MADIS, air quality, astronomy/aurora) are optional and
-    can be disabled by setting their station ID to `None` or their enable flag to `False`.
+    Only Open-Meteo (via `latitude`, `longitude`, `timezone`) is required worldwide.
+    NWS zones (`nws_alert_zones` / `nws_snow_zones`), SNOTEL, CWOP/MADIS, elevation override,
+    air quality, astronomy, and aurora are all optional.
     """
 
     model_config = ConfigDict(extra="allow", frozen=True)
@@ -109,12 +109,6 @@ class SiteConfig(BaseModel):
         if isinstance(value, (list, tuple)):
             return tuple(str(item).strip().upper() for item in value if str(item).strip())
         return value
-
-    @model_validator(mode="after")
-    def _require_nws_zone(self) -> "SiteConfig":
-        if not self.nws_alert_zones and not self.nws_snow_zones:
-            raise ValueError("SiteConfig requires at least one NWS zone in nws_alert_zones or nws_snow_zones")
-        return self
 
     @classmethod
     def load(

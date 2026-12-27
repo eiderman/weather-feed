@@ -675,14 +675,46 @@ def test_minimal_location_config_with_optional_sources_disabled() -> None:
     assert snap.current.wind.is_fallback is False
 
 
-def test_site_config_requires_at_least_one_nws_zone_and_loads_blewett_file() -> None:
+def test_site_config_loads_blewett_file_and_supports_non_us_without_nws() -> None:
     blewett = SiteConfig.load(REPO_ROOT / "sites" / "old_blewett_pass.json")
     assert blewett.site_name == "Old Blewett Pass"
     assert blewett.nws_alert_zones == ("WAZ523", "WAZ048")
     assert blewett.snotel_triplet == "352:WA:SNTL"
 
-    with pytest.raises(ValueError, match="at least one NWS zone"):
-        SiteConfig(nws_alert_zones=(), nws_snow_zones=())
+    # Non-US location: no NWS zones, no SNOTEL, no CWOP, no elevation override, no NWS_USER_AGENT
+    chamonix = SiteConfig(
+        site_name="Chamonix",
+        latitude=45.9237,
+        longitude=6.8694,
+        elevation_m=None,
+        timezone="Europe/Paris",
+        nws_alert_zones=(),
+        nws_snow_zones=(),
+        snotel_triplet=None,
+        cwop_station_id=None,
+        madis_station_id=None,
+        enable_air_quality=False,
+        enable_astronomy=False,
+        enable_aurora=False,
+    )
+
+    async def _run() -> WeatherSnapshot:
+        async with httpx.AsyncClient(transport=_mock_open_meteo_handler(snow_depth_m=0.0, temp_c=3.0)) as om_http:
+            return await build_weather_snapshot(
+                chamonix,
+                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
+                now=FIXED_NOW,
+            )
+
+    snap = asyncio.run(_run())
+    assert snap.location.name == "Chamonix"
+    assert snap.source_status["nws"].status == "disabled"
+    assert snap.source_status["nws"].error is None
+    assert snap.source_status["cwop"].status == "disabled"
+    assert snap.source_status["snotel"].status == "disabled"
+    assert snap.source_status["open_meteo"].status == "ok"
+    assert snap.current.temperature.source == "open_meteo"
+    assert snap.current.temperature.is_fallback is False
 
 
 def test_checked_in_json_schema_matches_model() -> None:
