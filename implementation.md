@@ -2,7 +2,7 @@
 
 Living multiphase implementation plan for the **Old Blewett Pass Weather Aggregator** (see [project.md](project.md)).
 
-Each phase is scoped as **one standalone commit and push** executable by a fresh agent with no prior conversation context. Update the **Phase Tracker** and **Decision Log** in this file at the end of every phase.
+Each phase is scoped as **one standalone commit on a feature branch** executable by a fresh agent with no prior conversation context, ready for review and merge into `main` before the next phase starts. Update the **Phase Tracker** and **Decision Log** in this file with what was built at the end of every phase.
 
 ---
 
@@ -29,11 +29,12 @@ Each phase is scoped as **one standalone commit and push** executable by a fresh
 Every agent executing a phase MUST follow this workflow:
 
 1. Read `AGENTS.md`, `project.md`, and this `implementation.md` (especially the **Phase Tracker** and **Decision Log**).
-2. Identify the next `pending` phase (or the specific phase requested by the user). Do not start later phases in the same commit.
+2. Confirm you are starting from a clean `main` checkout and create a dedicated feature branch for the phase (e.g., `phase-<N>-<short-slug>`). Never commit phase work directly to `main`. Identify the next `pending` phase (or the specific phase requested by the user) and do not start later phases in the same branch.
 3. Follow repository conventions & hard invariants:
    - Async-first HTTP with `httpx.AsyncClient` (injectable for `httpx.MockTransport` testing).
    - Frozen Pydantic v2 models (`ConfigDict(extra="allow", frozen=True)`) for API payloads and snapshot schema.
    - Register any new top-level package in `pyproject.toml` under `[tool.setuptools.packages.find]`.
+   - **Package boundaries (strict one-way dependency):** Standalone source packages (`weatherstation_nws/`, `snotel/`, `open_meteo/`, `astronomy/`, `mountain_conditions/`) MUST remain self-contained and MUST NOT import `weatherstation/` (only `cwop/` may depend on `weatherstation_nws/`, and only `weatherstation/` imports the source packages).
    - **UTC everywhere:** Every internal timestamp and every timestamp written to `weather.json` MUST be normalized to ISO-8601 UTC (`...Z`). **Critical SNOTEL gotcha:** NRCS Report Generator timestamps omit timezone offsets and stay in fixed **PST (`UTC-8`) year-round (no DST)** — always convert using fixed `UTC-8`, never `America/Los_Angeles`.
    - **Never fail the whole run on partial failure:** No single failed API, NWS zone, or sub-feed may abort snapshot generation or publishing. Isolate every source/sub-feed and propagate structured error details in `SourceStatus` / `sub_sources` so UIs render them visibly.
    - **Pi Zero 2 W budget (512 MB RAM):** Keep memory usage lean (prefer `DAILY` SNOTEL history on the Pi, avoid duplicate large buffers when parsing `ovation_aurora_latest.json`).
@@ -42,9 +43,9 @@ Every agent executing a phase MUST follow this workflow:
 4. Before committing:
    - Run the full test suite (`pytest -v`) and verify zero regressions.
    - Run live API smoke checks if network access is available (note in Decision Log if skipped offline or if upstream behavior differed from expectations).
-   - Update this `implementation.md`: mark the phase `done`, record the commit hash, and log any schema/API/design decisions in the **Decision Log**.
+   - Update this `implementation.md`: mark the phase `done`, summarize what was implemented in the **Phase Tracker**, and log any schema/API/design decisions or deviations in the **Decision Log**.
    - Confirm no local runtime artifacts (`*.sqlite*`, `weather_snapshot.json`, etc.) are staged.
-5. Create a single clean commit for the phase and push (if pushing is authorized in the current session).
+5. Create a single clean commit on the phase feature branch (and push the feature branch if pushing is authorized in the current session) so it can be reviewed and merged into `main` before the next phase begins.
 
 ---
 
@@ -97,18 +98,18 @@ High-level shape to refine as Phases 2–4 land concrete models:
 
 ## Phase Tracker
 
-| Phase | Title | Status | Commit | Notes |
-| --- | --- | --- | --- | --- |
-| 0 | Baseline `weatherstation_nws`, `snotel`, and prototype NWS snapshot | `done` | `93a4486` | Existing repo baseline |
-| 1 | Core Foundation (`SiteConfig`, Deterministic JSON, NWS Retries, SNOTEL Summary & Historical Stats) | `pending` | — | Lean foundation; full snapshot schema deferred to Phase 5 |
-| 2 | Open-Meteo Client (Elevation Override, UV/Radiation & Air Quality) | `pending` | — | New `open_meteo/` package; uses raw Open-Meteo `apparent_temperature` |
-| 3 | CWOP Local Surface Observation Client (`GW3895`) & Typed NWS Observations | `pending` | — | New `cwop/` package + typed `StationObservation` in `weatherstation_nws/` |
-| 4 | Aurora (NOAA SWPC) & Simplified Meteor Showers (`astronomy/`) | `pending` | — | No eclipses; explicit limitations doc |
-| 5 | Unified Aggregator, `WeatherSnapshot` Schema + JSON Schema, Multi-Zone NWS & SNOTEL Fusion | `pending` | — | Combines all core sources into deterministic static JSON |
-| 6 | Synthetic Alerts Engine (`weatherstation/alerts.py`) | `pending` | — | Pure, testable cross-source alert rules wired into aggregator |
-| 7 | Raspberry Pi Hourly Runner, Diff-Friendly Git Publisher & `systemd` | `pending` | — | Starts at hourly cadence; dedicated data repo/branch |
-| 8 | Thin Static Web Client (GitHub Pages Dashboard) | `pending` | — | Zero-build HTML/CSS/JS reader for static JSON |
-| 9 | Blewett Pass Alerts (WSDOT) & NWAC Avalanche Conditions | `pending` | — | Final enhancement wired into aggregator, alerts & dashboard |
+| Phase | Title | Status | Notes / What Was Done |
+| --- | --- | --- | --- |
+| 0 | Baseline `weatherstation_nws`, `snotel`, and prototype NWS snapshot | `done` | Existing repo baseline (`weatherstation_nws/`, `snotel/`, `examples/`, `tests/`) |
+| 1 | Core Foundation (`SiteConfig`, Deterministic JSON, NWS Retries, SNOTEL Summary & Historical Stats) | `pending` | Lean foundation; full snapshot schema deferred to Phase 5 |
+| 2 | Open-Meteo Client (Elevation Override, UV/Radiation & Air Quality) | `pending` | New `open_meteo/` package; uses raw Open-Meteo `apparent_temperature` |
+| 3 | CWOP Local Surface Observation Client (`GW3895`) & Typed NWS Observations | `pending` | New `cwop/` package + typed `StationObservation` in `weatherstation_nws/` |
+| 4 | Aurora (NOAA SWPC) & Simplified Meteor Showers (`astronomy/`) | `pending` | No eclipses; explicit limitations doc |
+| 5 | Unified Aggregator, `WeatherSnapshot` Schema + JSON Schema, Multi-Zone NWS & SNOTEL Fusion | `pending` | Combines all core sources into deterministic static JSON |
+| 6 | Synthetic Alerts Engine (`weatherstation/alerts.py`) | `pending` | Pure, testable cross-source alert rules wired into aggregator |
+| 7 | Raspberry Pi Hourly Runner, Diff-Friendly Git Publisher & `systemd` | `pending` | Starts at hourly cadence; dedicated public site+data repo |
+| 8 | Thin Static Web Client (GitHub Pages Dashboard) | `pending` | Zero-build HTML/CSS/JS reader for same-origin `./weather.json` |
+| 9 | Blewett Pass Alerts (WSDOT) & NWAC Avalanche Conditions | `pending` | Final enhancement wired into aggregator, alerts & dashboard |
 
 ---
 
@@ -126,21 +127,22 @@ High-level shape to refine as Phases 2–4 land concrete models:
   - Support loading overrides from environment variables or an optional JSON config file.
 - `weatherstation/formatting.py`:
   - `SourceStatus` Pydantic model (`status: Literal["ok", "stale", "degraded", "offline", "disabled"]`, `fetched_at_utc`, `data_timestamp_utc`, `error: str | None = None`, `sub_sources: dict[str, SourceStatus] = {}`) so both top-level source failures and best-effort sub-feed errors (e.g., OVATION, RTSW, single NWS zone) propagate cleanly to the JSON and UIs.
-  - Shared UTC timestamp normalization helpers (`to_utc_iso(dt_or_str)` and `snotel_pst_to_utc_iso(ts)` handling NRCS fixed `UTC-8` with no DST) so every module writes uniform ISO-8601 UTC (`Z`).
+  - Shared UTC timestamp normalization helper (`to_utc_iso(dt_or_str)`) for `weatherstation/` callers so snapshot timestamps are uniform ISO-8601 UTC (`Z`).
   - Deterministic, multi-line, diff-friendly JSON serializer (`indent=2`, trailing `\n`, `ensure_ascii=False`, stable key ordering, explicit rounding helper `round_opt(val, ndigits)`).
 - `weatherstation_nws/client.py`:
   - Add bounded exponential retry/backoff on transient HTTP 429, 5xx, and `httpx.TransportError` in `_request_json` (configurable `max_retries=2`, injectable sleep/zero-delay in tests).
-- `snotel/`:
+- `snotel/` *(must remain self-contained — do NOT import `weatherstation/`)*:
   - Fix `update_hourly_history` watermark calculation in `snotel/sync.py` to use the earliest latest-timestamp across `selected_elements` (instead of only `selected_elements[0]`).
-  - Support **`DAILY` or `HOURLY` sync & summary optionally**, defaulting to **`DAILY`** for this project (tiny SQLite footprint, fast on Pi Zero 2 W): add `sync_daily_history` / `update_daily_history` (or a `duration="DAILY" | "HOURLY"` option) alongside the existing hourly helpers.
+  - Support **`DAILY` or `HOURLY` sync & summary optionally**, defaulting to **`DAILY`** for this project (tiny SQLite footprint, fast on Pi Zero 2 W): add multi-element `replace_daily_history` / `update_daily_history` (or a `duration="DAILY" | "HOURLY"` option) in `snotel/sync.py` and export cleanly in `snotel/__init__.py`.
   - Add `snotel/summary.py`:
+    - Include a local fixed-PST (`UTC-8`, no DST) to ISO-8601 UTC (`Z`) conversion helper inside `snotel/summary.py` (no dependency on `weatherstation/`).
     - `SnotelSummary` Pydantic/dataclass output: latest `snwd`, `wteq`, `tobs`, `prec` (timestamps converted from fixed PST `UTC-8` to ISO-8601 UTC `Z`), 24h / 48h / 72h snow-depth & precip deltas, water-year accum precip, and optional `HistoricalComparison` (day-of-year ±3 day historical median, min, max, percent-of-median, percentile, sample years).
     - Support both **SQLite mode** (queries `duration="DAILY"` by default — optionally `HOURLY` — from `SnotelSQLiteStore` so trend/historical analysis runs fast on Pi Zero 2 W) and **stateless mode** (computes current + 24h/48h/72h deltas from a live `AWDBClient` recent-window fetch, with `historical_comparison=None`).
 
 **Verification:**
-- Unit tests in `tests/test_foundation.py` (config defaults/overrides, UTC & SNOTEL fixed-PST-to-UTC conversion across summer DST dates, deterministic JSON output stability, `NWSClient` retry on 429/503) and `tests/test_snotel_summary.py` (`DAILY` and `HOURLY` modes, deltas, outlier-safe handling, SQLite historical median/percentile calculation, watermark fix).
+- Unit tests in `tests/test_foundation.py` (config defaults/overrides, UTC normalization, deterministic JSON output stability, `NWSClient` retry on 429/503) and `tests/test_snotel_summary.py` (`DAILY` and `HOURLY` modes, fixed-PST-to-UTC conversion across summer DST dates, deltas, outlier-safe handling, SQLite historical median/percentile calculation, watermark fix).
 
-**Exit Criteria:** All existing + new tests pass; `implementation.md` updated; single commit pushed.
+**Exit Criteria:** All existing + new tests pass; `implementation.md` updated; single commit on feature branch ready for review.
 
 ---
 
@@ -165,7 +167,7 @@ High-level shape to refine as Phases 2–4 land concrete models:
 - Mocked unit tests in `tests/test_open_meteo.py` covering `elevation` query param, freezing-level m -> ft conversion, hourly/daily parsing, air quality parsing, and HTTP error handling.
 - If online: run `examples/fetch_open_meteo.py` and note in Decision Log which fields Open-Meteo's `elevation=1308` adjusts vs. leaves at MSL/model native (e.g., `freezing_level_height`, `uv_index`).
 
-**Exit Criteria:** All tests pass; `implementation.md` updated; single commit pushed.
+**Exit Criteria:** All tests pass; `implementation.md` updated; single commit on feature branch ready for review.
 
 ---
 
@@ -193,7 +195,7 @@ High-level shape to refine as Phases 2–4 land concrete models:
 **Verification:**
 - Mocked unit tests in `tests/test_nws_observations.py` and `tests/test_cwop.py` covering active NWS/MADIS, active `aprs.fi` + unit conversions, stale (>60 min), offline (404/empty), and NWS-to-`aprs.fi` provider fallback.
 
-**Exit Criteria:** All tests pass; `implementation.md` updated; single commit pushed.
+**Exit Criteria:** All tests pass; `implementation.md` updated; single commit on feature branch ready for review.
 
 ---
 
@@ -235,7 +237,7 @@ High-level shape to refine as Phases 2–4 land concrete models:
   - Perseids (Aug 12) and Geminids (Dec 13) active/peak detection, `details_url` generation, and moon interference scoring.
   - Summer vs. winter twilight/darkness calculations at 47.35°N.
 
-**Exit Criteria:** All tests pass; `astronomy/README.md` limitations documented; `implementation.md` updated; single commit pushed.
+**Exit Criteria:** All tests pass; `astronomy/README.md` limitations documented; `implementation.md` updated; single commit on feature branch ready for review.
 
 ---
 
@@ -264,7 +266,7 @@ High-level shape to refine as Phases 2–4 land concrete models:
 **Verification:**
 - Unit tests in `tests/test_nws_fusion.py` (PDT + OTX snow-level phrasing variants, border-zone alert deduplication) and `tests/test_aggregator.py` (full mocked aggregation, partial source outage, `--previous` stale carryover, SQLite historical comparison, byte-for-byte diff stability, JSON Schema drift check).
 
-**Exit Criteria:** All tests pass; checked-in `schema/weather_snapshot.schema.json` matches models; `implementation.md` updated; single commit pushed.
+**Exit Criteria:** All tests pass; checked-in `schema/weather_snapshot.schema.json` matches models; `implementation.md` updated; single commit on feature branch ready for review.
 
 ---
 
@@ -287,7 +289,7 @@ High-level shape to refine as Phases 2–4 land concrete models:
 - Focused table-driven unit tests in `tests/test_alerts.py` testing every rule's trigger, escalation (`advisory` -> `prime`), non-trigger boundaries (e.g., high Kp but 90% cloud cover -> no viewing alert; daylight hours -> no viewing alert; missing/degraded source -> safe no-op), and deterministic sorting.
 - Update `VERIFICATION.md` with full end-to-end snapshot validation checks.
 
-**Exit Criteria:** All tests pass; `implementation.md` updated; single commit pushed.
+**Exit Criteria:** All tests pass; `implementation.md` updated; single commit on feature branch ready for review.
 
 ---
 
@@ -313,7 +315,7 @@ High-level shape to refine as Phases 2–4 land concrete models:
 **Verification:**
 - Unit tests in `tests/test_publish.py` using temporary git repos (`tmp_path` + bare remote): atomic write, minimal multi-line diff commit & push, optional `--skip-if-unchanged` behavior, lockfile contention, dry-run mode.
 
-**Exit Criteria:** All tests pass; `implementation.md` updated; single commit pushed.
+**Exit Criteria:** All tests pass; `implementation.md` updated; single commit on feature branch ready for review.
 
 ---
 
@@ -340,7 +342,7 @@ High-level shape to refine as Phases 2–4 land concrete models:
 - Serve `web/` locally and verify clean rendering with zero console errors against `web/sample_weather.json`.
 - Update `README.md` and `VERIFICATION.md` with end-to-end architecture and client instructions.
 
-**Exit Criteria:** All tests pass; core goals from `project.md` satisfied end-to-end; `implementation.md` updated; single commit pushed.
+**Exit Criteria:** All tests pass; core goals from `project.md` satisfied end-to-end; `implementation.md` updated; single commit on feature branch ready for review.
 
 ---
 
@@ -366,7 +368,7 @@ High-level shape to refine as Phases 2–4 land concrete models:
 **Verification:**
 - Mocked unit tests in `tests/test_mountain_conditions.py` (winter NWAC, summer off-season NWAC, WSDOT Blewett Pass parsing, missing-key disabled state, Blewett Pass synthetic alert rule) + `tests/test_web_fixture.py` + JSON Schema check.
 
-**Exit Criteria:** All tests pass; `implementation.md` marked complete; single commit pushed.
+**Exit Criteria:** All tests pass; `implementation.md` marked complete; single commit on feature branch ready for review.
 
 ---
 
