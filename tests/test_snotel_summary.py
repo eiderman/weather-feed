@@ -9,12 +9,11 @@ from snotel import (
     Duration,
     SnotelObservation,
     SnotelSQLiteStore,
-    replace_daily_history,
-    snotel_timestamp_to_utc_iso,
+    parse_snotel_timestamp,
+    replace_history,
     summarize_observations,
     summarize_snotel_live,
-    summarize_snotel_sqlite,
-    update_daily_history,
+    update_history,
     update_hourly_history,
 )
 
@@ -32,19 +31,18 @@ def _obs(
         element_code=code,
         ordinal=1,
         duration=duration,
-        start_date=stamp,
-        end_date=stamp,
+        start_date=parse_snotel_timestamp(stamp),
+        end_date=parse_snotel_timestamp(stamp),
         value=value,
     )
 
 
 def test_fixed_pst_to_utc_across_winter_and_summer_dst() -> None:
     # SNOTEL stays in fixed PST (UTC-8) year-round — never shifts to PDT (-7) in summer.
-    assert snotel_timestamp_to_utc_iso("2026-01-15 06:00") == "2026-01-15T14:00:00Z"
-    assert snotel_timestamp_to_utc_iso("2026-07-15 06:00") == "2026-07-15T14:00:00Z"
-    assert snotel_timestamp_to_utc_iso("2026-07-15") == "2026-07-15T08:00:00Z"
-    assert snotel_timestamp_to_utc_iso("2026-01-15") == "2026-01-15T08:00:00Z"
-    assert snotel_timestamp_to_utc_iso(None) is None
+    assert parse_snotel_timestamp("2026-01-15 06:00") == datetime(2026, 1, 15, 14, 0, tzinfo=timezone.utc)
+    assert parse_snotel_timestamp("2026-07-15 06:00") == datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
+    assert parse_snotel_timestamp("2026-07-15") == datetime(2026, 7, 15, 8, 0, tzinfo=timezone.utc)
+    assert parse_snotel_timestamp("2026-01-15") == datetime(2026, 1, 15, 8, 0, tzinfo=timezone.utc)
 
 
 def test_summarize_observations_daily_deltas_and_outliers() -> None:
@@ -72,8 +70,8 @@ def test_summarize_observations_daily_deltas_and_outliers() -> None:
 
     summary = summarize_observations(triplet, observations, duration=Duration.DAILY)
     assert summary.station_triplet == triplet
-    assert summary.duration == "DAILY"
-    assert summary.observed_at_utc == "2026-02-21T08:00:00Z"
+    assert summary.duration is Duration.DAILY
+    assert summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
     assert summary.snwd_in == 41.5
     assert summary.wteq_in == 12.8
     assert summary.tobs_f == 27.4  # outlier -999.0 skipped
@@ -89,7 +87,7 @@ def test_summarize_observations_daily_deltas_and_outliers() -> None:
     assert summary.historical_comparison is None
 
 
-def test_summarize_sqlite_daily_and_hourly_with_historical_stats(tmp_path: Path) -> None:
+def test_store_get_summary_daily_and_hourly_with_midnight_preference(tmp_path: Path) -> None:
     async def _run() -> None:
         db_path = tmp_path / "blewett.sqlite"
         triplet = "352:WA:SNTL"
@@ -122,18 +120,19 @@ def test_summarize_sqlite_daily_and_hourly_with_historical_stats(tmp_path: Path)
         ]
         await store.upsert_observations(daily_obs)
 
-        # Also store HOURLY rows in the same DB to verify duration isolation.
+        # Store HOURLY rows including both midnight (00:00 PST scrubbed) and midday (noisy) readings.
         hourly_obs = [
-            _obs(triplet, "SNWD", "2025-07-15 06:00", 10.0, duration=Duration.HOURLY),
+            _obs(triplet, "SNWD", "2025-07-15 00:00", 10.0, duration=Duration.HOURLY),
+            _obs(triplet, "SNWD", "2025-07-15 12:00", 18.0, duration=Duration.HOURLY),
             _obs(triplet, "SNWD", "2026-07-14 06:00", 4.0, duration=Duration.HOURLY),
             _obs(triplet, "SNWD", "2026-07-15 06:00", 2.0, duration=Duration.HOURLY),
             _obs(triplet, "TOBS", "2026-07-15 06:00", 62.5, duration=Duration.HOURLY),
         ]
         await store.upsert_observations(hourly_obs)
 
-        daily_summary = await summarize_snotel_sqlite(store, triplet)  # defaults to DAILY
-        assert daily_summary.duration == "DAILY"
-        assert daily_summary.observed_at_utc == "2026-02-21T08:00:00Z"
+        daily_summary = await store.get_summary(triplet)  # defaults to DAILY
+        assert daily_summary.duration is Duration.DAILY
+        assert daily_summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
         assert daily_summary.snwd_in == 40.0
         assert daily_summary.deltas.snwd_24h_in == 4.0
         assert daily_summary.deltas.prec_24h_in == 0.6
@@ -148,19 +147,19 @@ def test_summarize_sqlite_daily_and_hourly_with_historical_stats(tmp_path: Path)
         assert hist.snwd.min == 21.0
         assert hist.snwd.max == 50.0
         assert hist.snwd.percent_of_median == 114.3
-        # current=40.0 -> 2 below (21, 30), 1 equal (40) => (2 + 0.5)/4 * 100 = 62.5
         assert hist.snwd.percentile == 62.5
 
-        hourly_summary = await summarize_snotel_sqlite(store, triplet, duration=Duration.HOURLY)
-        assert hourly_summary.duration == "HOURLY"
+        hourly_summary = await store.get_summary(triplet, duration=Duration.HOURLY)
+        assert hourly_summary.duration is Duration.HOURLY
         # Fixed PST in July: 06:00 PST -> 14:00:00Z
-        assert hourly_summary.observed_at_utc == "2026-07-15T14:00:00Z"
+        assert hourly_summary.observed_at == datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
         assert hourly_summary.snwd_in == 2.0
         assert hourly_summary.tobs_f == 62.5
         assert hourly_summary.deltas.snwd_24h_in == -2.0
         assert hourly_summary.historical_comparison is not None
         assert hourly_summary.historical_comparison.snwd is not None
         assert hourly_summary.historical_comparison.snwd.sample_years == 1
+        # Prefers the 00:00 PST midnight reading (10.0) over midday (18.0)
         assert hourly_summary.historical_comparison.snwd.median == 10.0
 
     asyncio.run(_run())
@@ -197,6 +196,7 @@ def test_summarize_snotel_live_stateless() -> None:
 
         assert len(requested_paths) == 1
         assert "/daily/352:WA:SNTL/2026-02-16,2026-02-21/" in requested_paths[0]
+        assert summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
         assert summary.snwd_in == 38.0
         assert summary.wteq_in == 11.6
         assert summary.tobs_f == 26.5
@@ -224,7 +224,7 @@ def test_update_hourly_history_uses_earliest_watermark_across_elements(tmp_path:
         store = SnotelSQLiteStore(db_path)
         await store.initialize()
 
-        # Element 0 (WTEQ) is ahead at Dec 23 05:00; Element 1 (SNWD) lags at Dec 21 10:00.
+        # Element 0 (WTEQ) is ahead at Dec 23 05:00 PST; Element 1 (SNWD) lags at Dec 21 10:00 PST.
         await store.upsert_observations(
             [
                 _obs(triplet, "WTEQ", "2026-12-23 05:00", 12.0, duration=Duration.HOURLY),
@@ -305,7 +305,7 @@ def test_replace_and_update_daily_history(tmp_path: Path, monkeypatch) -> None:
         )
         awdb = AWDBClient("(example.com, dev@example.com)", client=async_client, base_url="https://example.test")
 
-        replaced = await replace_daily_history(
+        replaced = await replace_history(
             db_path=db_path,
             station_triplet=triplet,
             user_agent="(example.com, dev@example.com)",
@@ -315,7 +315,7 @@ def test_replace_and_update_daily_history(tmp_path: Path, monkeypatch) -> None:
         )
         assert replaced == 2
 
-        updated = await update_daily_history(
+        updated = await update_history(
             db_path=db_path,
             station_triplet=triplet,
             user_agent="(example.com, dev@example.com)",
@@ -326,8 +326,9 @@ def test_replace_and_update_daily_history(tmp_path: Path, monkeypatch) -> None:
         assert updated == 1
         await async_client.aclose()
 
-        summary = await summarize_snotel_sqlite(db_path, triplet, duration=Duration.DAILY)
-        assert summary.observed_at_utc == "2026-02-22T08:00:00Z"
+        store = SnotelSQLiteStore(db_path)
+        summary = await store.get_summary(triplet, duration=Duration.DAILY)
+        assert summary.observed_at == datetime(2026, 2, 22, 8, 0, tzinfo=timezone.utc)
         assert summary.snwd_in == 35.0
         assert summary.deltas.snwd_24h_in == 3.0
         assert summary.deltas.snwd_48h_in == 5.0
