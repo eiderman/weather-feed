@@ -707,7 +707,7 @@ async def _fetch_snotel_bundle(
                 active_client,
                 config.snotel_triplet,
                 duration=Duration.HOURLY,
-                lookback_days=4,
+                lookback_days=3,
                 now_utc=now_utc,
             ),
             timeout=timeout,
