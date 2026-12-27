@@ -1173,6 +1173,8 @@ class SnotelSummary:
     tmin: Temperature | None = None
     prec: Length | None = None
     water_year_precip: Length | None = None
+    precip_today: Length | None = None
+    precip_yesterday: Length | None = None
     deltas: SnotelDeltas = field(default_factory=SnotelDeltas)
     historical_comparison: HistoricalComparison | None = None
 
@@ -1406,6 +1408,28 @@ def _summarize_rows(
         )
         water_year_precip = Length.from_in(wy_sum)
 
+    precip_today: Length | None = None
+    precip_yesterday: Length | None = None
+    if prec_series and latest_dt_utc is not None:
+        latest_pst_date = latest_dt_utc.astimezone(SNOTEL_FIXED_PST).date()
+        yesterday_pst_date = latest_pst_date - timedelta(days=1)
+        midnight_prec_by_date: dict[date, float] = {}
+        for dt_utc, val in prec_series:
+            pst_dt = dt_utc.astimezone(SNOTEL_FIXED_PST)
+            if pst_dt.hour == 0 and pst_dt.minute == 0:
+                midnight_prec_by_date[pst_dt.date()] = val
+        start_today_val = midnight_prec_by_date.get(latest_pst_date)
+        start_yesterday_val = midnight_prec_by_date.get(yesterday_pst_date)
+        if duration is Duration.HOURLY and latest_prec is not None and start_today_val is not None:
+            if latest_prec[0].astimezone(SNOTEL_FIXED_PST).date() == latest_pst_date:
+                diff_today = latest_prec[1] - start_today_val
+                if diff_today >= 0:
+                    precip_today = Length.from_in(diff_today)
+        if start_today_val is not None and start_yesterday_val is not None:
+            diff_yesterday = start_today_val - start_yesterday_val
+            if diff_yesterday >= 0:
+                precip_yesterday = Length.from_in(diff_yesterday)
+
     return SnotelSummary(
         station_triplet=station_triplet,
         duration=duration,
@@ -1417,6 +1441,8 @@ def _summarize_rows(
         tmin=Temperature.from_f(latest_tmin[1]) if latest_tmin is not None else None,
         prec=Length.from_in(latest_prec[1]) if latest_prec is not None else None,
         water_year_precip=water_year_precip,
+        precip_today=precip_today,
+        precip_yesterday=precip_yesterday,
         deltas=SnotelDeltas(
             snwd_24h=_compute_delta(snwd_series, hours=24, tolerance=tolerance),
             snwd_48h=_compute_delta(snwd_series, hours=48, tolerance=tolerance),
@@ -1615,6 +1641,8 @@ def _summarize_sqlite_sync(
         tmin=summary.tmin,
         prec=summary.prec,
         water_year_precip=water_year_precip,
+        precip_today=summary.precip_today,
+        precip_yesterday=summary.precip_yesterday,
         deltas=summary.deltas,
         historical_comparison=historical,
     )

@@ -134,6 +134,16 @@ def _convert_snowpack(summary: SnotelSummary) -> SnowpackSection:
                 if summary.water_year_precip is not None
                 else None
             ),
+            precip_today=(
+                round_opt(summary.precip_today.mm, 1)
+                if summary.precip_today is not None
+                else None
+            ),
+            precip_yesterday=(
+                round_opt(summary.precip_yesterday.mm, 1)
+                if summary.precip_yesterday is not None
+                else None
+            ),
         ),
         deltas=SnotelDeltasItem(
             snow_depth_24h=round_opt(summary.deltas.snwd_24h.m, 3) if summary.deltas.snwd_24h is not None else None,
@@ -390,7 +400,9 @@ def _resolve_current_conditions(
     cwop: SurfaceObservation | None,
     snotel: SnotelSummary | None,
     open_meteo: ForecastResponse | None,
+    today_local: date,
     yesterday_local: date,
+    site_tz: ZoneInfo,
     now_utc: datetime,
     cwop_enabled: bool = True,
     snotel_enabled: bool = True,
@@ -554,6 +566,11 @@ def _resolve_current_conditions(
         wind = ResolvedWind()
 
     # 6. Yesterday Min/Max Temp: SNOTEL -> [Open-Meteo]
+    om_yesterday = (
+        next((pt for pt in open_meteo.daily if pt.date == yesterday_local), None)
+        if open_meteo is not None
+        else None
+    )
     if snotel_enabled and snotel is not None and (snotel.tmin is not None or snotel.tmax is not None):
         yesterday_temp = ResolvedTempRange(
             min=round_opt(snotel.tmin.c, 1) if snotel.tmin is not None else None,
@@ -562,27 +579,78 @@ def _resolve_current_conditions(
             is_fallback=False,
             observed_at_utc=snotel_time,
         )
-    else:
-        om_yesterday = (
-            next((pt for pt in open_meteo.daily if pt.date == yesterday_local), None)
-            if open_meteo is not None
-            else None
+    elif om_yesterday is not None and (
+        om_yesterday.temperature_min is not None or om_yesterday.temperature_max is not None
+    ):
+        is_fb = snotel_enabled
+        if is_fb:
+            logger.error("Primary yesterday_temperature source unavailable: snotel (%s)", snotel_state)
+        yesterday_temp = ResolvedTempRange(
+            min=round_opt(om_yesterday.temperature_min.c, 1) if om_yesterday.temperature_min is not None else None,
+            max=round_opt(om_yesterday.temperature_max.c, 1) if om_yesterday.temperature_max is not None else None,
+            source="open_meteo",
+            is_fallback=is_fb,
+            observed_at_utc=to_utc_iso(om_yesterday.date),
         )
-        if om_yesterday is not None and (
-            om_yesterday.temperature_min is not None or om_yesterday.temperature_max is not None
-        ):
-            is_fb = snotel_enabled
-            if is_fb:
-                logger.error("Primary yesterday_temperature source unavailable: snotel (%s)", snotel_state)
-            yesterday_temp = ResolvedTempRange(
-                min=round_opt(om_yesterday.temperature_min.c, 1) if om_yesterday.temperature_min is not None else None,
-                max=round_opt(om_yesterday.temperature_max.c, 1) if om_yesterday.temperature_max is not None else None,
+    else:
+        yesterday_temp = ResolvedTempRange()
+
+    # 7. Today Accumulated Precip: SNOTEL (hourly since 00:00 PST) -> [Open-Meteo hourly sum today]
+    if snotel_enabled and snotel is not None and snotel.precip_today is not None:
+        precip_today = ResolvedMetric(
+            value=round_opt(snotel.precip_today.mm, 1),
+            source="snotel",
+            is_fallback=False,
+            observed_at_utc=snotel_time,
+        )
+    elif open_meteo is not None:
+        today_hourly_mm = [
+            pt.precipitation.mm
+            for pt in open_meteo.hourly
+            if pt.precipitation is not None
+            and pt.time <= now_utc
+            and pt.time.astimezone(site_tz).date() == today_local
+        ]
+        if today_hourly_mm:
+            precip_today = ResolvedMetric(
+                value=round_opt(sum(today_hourly_mm), 1),
                 source="open_meteo",
-                is_fallback=is_fb,
-                observed_at_utc=to_utc_iso(om_yesterday.date),
+                is_fallback=snotel_enabled,
+                observed_at_utc=om_time,
             )
         else:
-            yesterday_temp = ResolvedTempRange()
+            precip_today = ResolvedMetric()
+    else:
+        precip_today = ResolvedMetric()
+
+    # 8. Yesterday Total Precip: SNOTEL (daily) -> [Open-Meteo yesterday daily sum]
+    if snotel_enabled and snotel is not None and snotel.precip_yesterday is not None:
+        precip_yesterday = ResolvedMetric(
+            value=round_opt(snotel.precip_yesterday.mm, 1),
+            source="snotel",
+            is_fallback=False,
+            observed_at_utc=snotel_time,
+        )
+    elif om_yesterday is not None and om_yesterday.precipitation_sum is not None:
+        precip_yesterday = ResolvedMetric(
+            value=round_opt(om_yesterday.precipitation_sum.mm, 1),
+            source="open_meteo",
+            is_fallback=snotel_enabled,
+            observed_at_utc=to_utc_iso(om_yesterday.date),
+        )
+    else:
+        precip_yesterday = ResolvedMetric()
+
+    # 9. Water-Year Accumulated Precip: SNOTEL
+    if snotel_enabled and snotel is not None and snotel.water_year_precip is not None:
+        water_year_precip = ResolvedMetric(
+            value=round_opt(snotel.water_year_precip.mm, 1),
+            source="snotel",
+            is_fallback=False,
+            observed_at_utc=snotel_time,
+        )
+    else:
+        water_year_precip = ResolvedMetric()
 
     # Supplementary current telemetry (prefer active CWOP for humidity/dewpoint/pressure, else Open-Meteo)
     relative_humidity = (
@@ -606,6 +674,9 @@ def _resolve_current_conditions(
         apparent_temperature=apparent_temperature,
         snow_depth=snow_depth,
         rain=rain,
+        precip_today=precip_today,
+        precip_yesterday=precip_yesterday,
+        water_year_precip=water_year_precip,
         wind=wind,
         yesterday_temperature=yesterday_temp,
         relative_humidity=relative_humidity,
@@ -711,6 +782,10 @@ def _merge_snotel_summaries(
         prec=hourly.prec if hourly.prec is not None else daily.prec,
         water_year_precip=(
             hourly.water_year_precip if hourly.water_year_precip is not None else daily.water_year_precip
+        ),
+        precip_today=hourly.precip_today if hourly.precip_today is not None else daily.precip_today,
+        precip_yesterday=(
+            daily.precip_yesterday if daily.precip_yesterday is not None else hourly.precip_yesterday
         ),
         deltas=SnotelDeltas(
             snwd_24h=hourly.deltas.snwd_24h if hourly.deltas.snwd_24h is not None else daily.deltas.snwd_24h,
@@ -1043,7 +1118,8 @@ async def build_weather_snapshot(
     now_utc = _utc_now(now)
     generated_at_utc = to_utc_iso(now_utc) or ""
     now_hour_utc = _floor_hour_utc(now_utc)
-    today_local = now_utc.astimezone(ZoneInfo(cfg.timezone)).date()
+    site_tz = ZoneInfo(cfg.timezone)
+    today_local = now_utc.astimezone(site_tz).date()
     yesterday_local = today_local - timedelta(days=1)
 
     om_result, nws_cwop_result, snotel_result, astro_result = await asyncio.gather(
@@ -1355,7 +1431,9 @@ async def build_weather_snapshot(
         cwop=cwop_obs,
         snotel=snotel_summary,
         open_meteo=om_forecast,
+        today_local=today_local,
         yesterday_local=yesterday_local,
+        site_tz=site_tz,
         now_utc=now_utc,
         cwop_enabled=cwop_enabled,
         snotel_enabled=snotel_enabled,

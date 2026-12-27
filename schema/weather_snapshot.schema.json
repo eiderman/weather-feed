@@ -460,6 +460,12 @@
           "default": null,
           "title": "Freezing Level Height"
         },
+        "precip_today": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
+        "precip_yesterday": {
+          "$ref": "#/$defs/ResolvedMetric"
+        },
         "pressure": {
           "anyOf": [
             {
@@ -528,6 +534,9 @@
           ],
           "default": null,
           "title": "Uv Index Clear Sky"
+        },
+        "water_year_precip": {
+          "$ref": "#/$defs/ResolvedMetric"
         },
         "weather_code": {
           "anyOf": [
@@ -2259,6 +2268,30 @@
           ],
           "default": null,
           "title": "Precip Accum"
+        },
+        "precip_today": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precip Today"
+        },
+        "precip_yesterday": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Precip Yesterday"
         },
         "snow_depth": {
           "anyOf": [

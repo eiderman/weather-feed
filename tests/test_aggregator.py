@@ -275,6 +275,7 @@ def _mock_snotel_handler(
                 "WTEQ::value,WTEQ::qcFlag,WTEQ::qaFlag"
             ),
             f"2026-12-26 10:00,10.0,V,A,{max(0.0, snwd_in - 2.0)},V,A,26.6,V,A,5.0,V,A",
+            f"2026-12-27 00:00,10.2,V,A,{snwd_in},V,A,{tobs_f - 1.5},V,A,5.4,V,A",
             f"2026-12-27 07:00,10.3,V,A,{snwd_in},V,A,{tobs_f - 1.0},V,A,5.5,V,A",
             f"2026-12-27 08:00,10.4,V,A,{snwd_in},V,A,{tobs_f},V,A,5.5,V,A",
             f"2026-12-27 09:00,10.4,V,A,{snwd_in + 18.0},V,A,{tobs_f},V,A,5.5,V,A",
@@ -412,6 +413,14 @@ def test_full_mocked_aggregation_and_byte_stability(caplog: pytest.LogCaptureFix
     assert snap1.current.yesterday_temperature.source == "snotel"
     assert snap1.current.yesterday_temperature.min == -5.0
     assert snap1.current.yesterday_temperature.max == 0.0
+
+    # Today, yesterday, and water-year accumulated precipitation from SNOTEL
+    assert snap1.current.precip_today.source == "snotel"
+    assert snap1.current.precip_today.value == 5.1  # 10.4 - 10.2 = 0.2 in -> 5.1 mm
+    assert snap1.current.precip_yesterday.source == "snotel"
+    assert snap1.current.precip_yesterday.value == 10.2  # 10.4 - 10.0 = 0.4 in -> 10.2 mm
+    assert snap1.current.water_year_precip.source == "snotel"
+    assert snap1.current.water_year_precip.value == 264.2  # 10.4 in -> 264.2 mm
 
     # NWS border-zone fusion deduplicated alert across both zones
     assert len(snap1.alerts.nws) == 1
@@ -600,6 +609,12 @@ def test_snotel_hourly_failure_degrades_cleanly_to_daily(caplog: pytest.LogCaptu
     assert snap.current.temperature.source == "open_meteo"
     assert snap.current.temperature.value == -1.5
     assert snap.current.temperature.is_fallback is True
+    # Today's precip falls back to Open-Meteo hourly sum (0.5 + 1.4 = 1.9 mm), yesterday stays daily SNOTEL
+    assert snap.current.precip_today.source == "open_meteo"
+    assert snap.current.precip_today.value == 1.9
+    assert snap.current.precip_today.is_fallback is True
+    assert snap.current.precip_yesterday.source == "snotel"
+    assert snap.current.precip_yesterday.value == 10.2
     assert any("snotel (stale" in rec.message for rec in caplog.records)
     assert snap.snowpack is not None and snap.snowpack.snotel_current is not None
     assert snap.snowpack.snotel_current.duration == "daily"

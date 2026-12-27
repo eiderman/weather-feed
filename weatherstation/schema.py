@@ -127,6 +127,9 @@ class CurrentConditions(_SnapshotModel):
     apparent_temperature: ResolvedMetric = Field(default_factory=ResolvedMetric)
     snow_depth: ResolvedMetric = Field(default_factory=ResolvedMetric)
     rain: ResolvedMetric = Field(default_factory=ResolvedMetric)
+    precip_today: ResolvedMetric = Field(default_factory=ResolvedMetric)
+    precip_yesterday: ResolvedMetric = Field(default_factory=ResolvedMetric)
+    water_year_precip: ResolvedMetric = Field(default_factory=ResolvedMetric)
     wind: ResolvedWind = Field(default_factory=ResolvedWind)
     yesterday_temperature: ResolvedTempRange = Field(default_factory=ResolvedTempRange)
     relative_humidity: float | None = None
@@ -246,6 +249,8 @@ class SnotelCurrentMetrics(_SnapshotModel):
     temperature_min: float | None = None
     precip_accum: float | None = None
     water_year_precip: float | None = None
+    precip_today: float | None = None
+    precip_yesterday: float | None = None
 
 
 class SnotelDeltasItem(_SnapshotModel):
