@@ -205,6 +205,13 @@
             }
           ],
           "default": null
+        },
+        "upcoming_darkness_windows": {
+          "items": {
+            "$ref": "#/$defs/DarknessWindowItem"
+          },
+          "title": "Upcoming Darkness Windows",
+          "type": "array"
         }
       },
       "title": "AstronomySection",
@@ -1360,6 +1367,18 @@
       "additionalProperties": false,
       "description": "Single 3-hour planetary K-index observation or prediction.",
       "properties": {
+        "in_darkness": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "In Darkness"
+        },
         "kp": {
           "title": "Kp",
           "type": "number"
@@ -1531,6 +1550,17 @@
           "title": "Name",
           "type": "string"
         },
+        "peak_darkness_window": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DarknessWindowItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "peak_date": {
           "title": "Peak Date",
           "type": "string"
@@ -1539,6 +1569,18 @@
           "default": 24.0,
           "title": "Peak Duration Hours",
           "type": "number"
+        },
+        "peak_occurs_in_darkness": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Occurs In Darkness"
         },
         "peak_overlaps_darkness": {
           "anyOf": [

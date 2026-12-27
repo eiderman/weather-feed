@@ -415,9 +415,13 @@ def test_fetch_astronomy_snapshot_end_to_end() -> None:
 
         assert snap.fetched_at == FIXED_NOW
         assert snap.sun_moon.local_date == date(2026, 12, 27)
+        assert len(snap.upcoming_darkness_windows) == 4
         assert snap.aurora is not None
         assert snap.aurora.observed_kp == 5.33
-        assert any(s.code == "QUA" for s in snap.meteor_showers)
+        qua = next(s for s in snap.meteor_showers if s.code == "QUA")
+        assert qua.peak_darkness_window is not None
+        # 2027 Quadrantids peak at ~10:37 AM PST (daylight) with a sharp 6h window
+        assert qua.peak_occurs_in_darkness is False
 
     asyncio.run(_run())
 

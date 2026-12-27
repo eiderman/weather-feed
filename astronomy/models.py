@@ -126,6 +126,8 @@ class MeteorShowerEvent:
     peak_utc: datetime | None = None
     peak_duration_hours: float = 24.0
     peak_overlaps_darkness: bool | None = None
+    peak_darkness_window: DarknessWindow | None = None
+    peak_occurs_in_darkness: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,3 +138,4 @@ class AstronomySnapshot:
     sun_moon: SunMoonWindow
     aurora: AuroraSnapshot | None = None
     meteor_showers: tuple[MeteorShowerEvent, ...] = ()
+    upcoming_darkness_windows: tuple[DarknessWindow, ...] = ()
