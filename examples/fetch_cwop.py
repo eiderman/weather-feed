@@ -1,4 +1,4 @@
-"""CLI example fetching live CWOP / MADIS surface observations."""
+"""CLI example fetching live CWOP / MADIS surface observations via NWS."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import asyncio
 import os
 import sys
 
-from cwop import CWOPClient, SurfaceObservation
 from weatherstation import SiteConfig
+from weatherstation.cwop import SurfaceObservation, fetch_cwop_observation
+from weatherstation_nws import NWSClient
 
 
 def _fmt_temp(obs: SurfaceObservation) -> str:
@@ -33,22 +34,17 @@ def _fmt_wind(obs: SurfaceObservation) -> str:
 
 async def _run(args: argparse.Namespace) -> int:
     config = SiteConfig.load()
-    station_id = args.station or config.cwop_station_id
-    madis_id = args.madis_station
-    if madis_id is None and station_id.upper() == config.cwop_station_id.upper():
-        madis_id = config.madis_station_id
-
+    station_id = args.station or config.madis_station_id
     user_agent = args.user_agent or os.environ.get("NWS_USER_AGENT", "(WeatherStation-CLI, weatherstation@example.com)")
-    aprs_key = os.environ.get("APRS_FI_API_KEY")
 
-    async with CWOPClient(
-        nws_user_agent=user_agent,
-        aprs_fi_api_key=aprs_key,
-        stale_after_minutes=args.stale_minutes,
-    ) as client:
-        obs = await client.get_observation(station_id, madis_station_id=madis_id)
+    async with NWSClient(user_agent=user_agent) as nws_client:
+        obs = await fetch_cwop_observation(
+            nws_client,
+            station_id,
+            stale_after_minutes=args.stale_minutes,
+        )
 
-    print(f"Station:     {obs.station_id} (provider={obs.provider})")
+    print(f"Station:     {obs.station_id}")
     print(f"Status:      {obs.status}")
     if obs.observed_at is not None:
         age = f" ({obs.age_minutes:.1f} min ago)" if obs.age_minutes is not None else ""
@@ -69,9 +65,8 @@ async def _run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Fetch live CWOP / MADIS surface observations.")
-    parser.add_argument("--station", default=None, help="CWOP/NWS station ID (default: SiteConfig cwop_station_id, GW3895)")
-    parser.add_argument("--madis-station", default=None, help="Optional explicit NWS/MADIS station ID (e.g. G3895)")
+    parser = argparse.ArgumentParser(description="Fetch live CWOP / MADIS surface observations via NWS.")
+    parser.add_argument("--station", default=None, help="CWOP/MADIS station ID (default: SiteConfig madis_station_id, G3895)")
     parser.add_argument("--stale-minutes", type=float, default=60.0, help="Staleness threshold in minutes (default: 60)")
     parser.add_argument("--user-agent", default=None, help="NWS User-Agent header (or set NWS_USER_AGENT)")
     args = parser.parse_args(argv)
