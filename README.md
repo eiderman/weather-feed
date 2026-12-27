@@ -103,4 +103,5 @@ asyncio.run(main())
 
 - Standalone API scripts live in `examples/` (`fetch_open_meteo.py`, `fetch_cwop.py`, `fetch_aurora_astro.py`, `fetch_zone_forecast.py`, `fetch_point_forecast.py`, `populate_snotel_history.py`, `query_snotel_sql.py`).
 - End-to-end verification checks live in [VERIFICATION.md](VERIFICATION.md).
+- Pi-local forecast verification SQLite schema and analysis guide live in [deploy/VERIFICATION_LOG.md](deploy/VERIFICATION_LOG.md).
 - NWS API docs: https://www.weather.gov/documentation/services-web-api
