@@ -398,15 +398,15 @@ def test_full_mocked_aggregation_and_byte_stability(caplog: pytest.LogCaptureFix
     assert snap1.current.rain.value == 10.2
     assert snap1.current.rain.is_fallback is False
 
-    # Wind: CWOP offline -> [Open-Meteo] fallback logged & surfaced in source_status
+    # Wind: CWOP offline -> [Open-Meteo] fallback; error logged about primary CWOP unavailability,
+    # while healthy Open-Meteo itself stays status="ok".
     assert snap1.current.wind.source == "open_meteo"
     assert snap1.current.wind.is_fallback is True
     assert snap1.current.wind.speed == 5.2
     assert snap1.current.wind.direction_cardinal == "W"
     assert snap1.source_status["cwop"].status == "offline"
-    assert snap1.source_status["open_meteo"].status == "degraded"
-    assert "observed_fallback" in snap1.source_status["open_meteo"].sub_sources
-    assert any("falling back to modeled Open-Meteo" in rec.message for rec in caplog.records)
+    assert snap1.source_status["open_meteo"].status == "ok"
+    assert any("Primary wind source unavailable: cwop (offline)" in rec.message for rec in caplog.records)
 
     # Yesterday min/max: SNOTEL (23°F = -5.0°C, 32°F = 0.0°C)
     assert snap1.current.yesterday_temperature.source == "snotel"

@@ -393,15 +393,15 @@ def _resolve_current_conditions(
     yesterday_local: date,
     cwop_enabled: bool = True,
     snotel_enabled: bool = True,
-) -> tuple[CurrentConditions, list[str]]:
-    """Apply source priority rules to emit pre-interpreted current conditions and fallback metric names."""
+) -> CurrentConditions:
+    """Apply source priority rules to emit pre-interpreted current conditions."""
     om_cur = open_meteo.current if open_meteo is not None else None
     om_time = to_utc_iso(om_cur.time) if om_cur is not None else None
     cwop_active = cwop_enabled and cwop is not None and cwop.status == "active"
+    cwop_state = cwop.status if cwop is not None else "unavailable"
+    snotel_state = "unavailable" if snotel is None or snotel.observed_at is None else "missing reading"
     cwop_time = to_utc_iso(cwop.observed_at) if cwop is not None else None
     snotel_time = to_utc_iso(snotel.observed_at) if snotel is not None else None
-
-    fallback_metrics: list[str] = []
 
     # 1. Current Temperature: CWOP -> SNOTEL -> [Open-Meteo]
     if cwop_active and cwop is not None and cwop.temperature is not None:
@@ -421,8 +421,12 @@ def _resolve_current_conditions(
     elif om_cur is not None and om_cur.temperature is not None:
         is_fb = cwop_enabled or snotel_enabled
         if is_fb:
-            fallback_metrics.append("temperature")
-            logger.error("Observed temperature unavailable from CWOP/SNOTEL; falling back to modeled Open-Meteo")
+            missing = []
+            if cwop_enabled:
+                missing.append(f"cwop ({cwop_state})")
+            if snotel_enabled:
+                missing.append(f"snotel ({snotel_state})")
+            logger.error("Primary temperature source unavailable: %s", ", ".join(missing))
         temperature = ResolvedMetric(
             value=round_opt(om_cur.temperature.c, 1),
             source="open_meteo",
@@ -454,8 +458,7 @@ def _resolve_current_conditions(
     elif om_cur is not None and om_cur.snow_depth is not None:
         is_fb = snotel_enabled
         if is_fb:
-            fallback_metrics.append("snow_depth")
-            logger.error("Observed snow depth unavailable from SNOTEL; falling back to modeled Open-Meteo")
+            logger.error("Primary snow_depth source unavailable: snotel (%s)", snotel_state)
         snow_depth = ResolvedMetric(
             value=round_opt(om_cur.snow_depth.m, 3),
             source="open_meteo",
@@ -490,8 +493,12 @@ def _resolve_current_conditions(
     elif om_cur is not None and om_cur.precipitation is not None:
         is_fb = snotel_enabled or (cwop_enabled and not winter_rain_override)
         if is_fb:
-            fallback_metrics.append("rain")
-            logger.error("Observed precipitation unavailable from CWOP/SNOTEL; falling back to modeled Open-Meteo")
+            missing = []
+            if cwop_enabled and not winter_rain_override:
+                missing.append(f"cwop ({cwop_state})")
+            if snotel_enabled:
+                missing.append(f"snotel ({snotel_state})")
+            logger.error("Primary precipitation source unavailable: %s", ", ".join(missing))
         rain = ResolvedMetric(
             value=round_opt(om_cur.precipitation.mm, 1),
             source="open_meteo",
@@ -515,8 +522,7 @@ def _resolve_current_conditions(
     elif om_cur is not None and om_cur.wind_speed is not None:
         is_fb = cwop_enabled
         if is_fb:
-            fallback_metrics.append("wind")
-            logger.error("Observed wind unavailable from CWOP; falling back to modeled Open-Meteo")
+            logger.error("Primary wind source unavailable: cwop (%s)", cwop_state)
         wind = ResolvedWind(
             speed=round_opt(om_cur.wind_speed.mps, 1),
             gusts=round_opt(om_cur.wind_gusts.mps, 1) if om_cur.wind_gusts is not None else None,
@@ -549,10 +555,7 @@ def _resolve_current_conditions(
         ):
             is_fb = snotel_enabled
             if is_fb:
-                fallback_metrics.append("yesterday_temperature")
-                logger.error(
-                    "Yesterday min/max temperature unavailable from SNOTEL; falling back to modeled Open-Meteo"
-                )
+                logger.error("Primary yesterday_temperature source unavailable: snotel (%s)", snotel_state)
             yesterday_temp = ResolvedTempRange(
                 min=round_opt(om_yesterday.temperature_min.c, 1) if om_yesterday.temperature_min is not None else None,
                 max=round_opt(om_yesterday.temperature_max.c, 1) if om_yesterday.temperature_max is not None else None,
@@ -614,7 +617,7 @@ def _resolve_current_conditions(
         cwop_status=cwop.status if cwop is not None else None,
         winter_rain_override_active=winter_rain_override,
     )
-    return conditions, fallback_metrics
+    return conditions
 
 
 async def _fetch_open_meteo_bundle(
@@ -1306,7 +1309,7 @@ async def build_weather_snapshot(
         )
 
     # --- Resolve Current Conditions (Priority Chains) ---
-    current_conditions, fallback_metrics = _resolve_current_conditions(
+    current_conditions = _resolve_current_conditions(
         cwop=cwop_obs,
         snotel=snotel_summary,
         open_meteo=om_forecast,
@@ -1321,16 +1324,7 @@ async def build_weather_snapshot(
     ):
         current_conditions = previous_snapshot.current
 
-    # Finalize open_meteo SourceStatus (including observed-fallback degraded visibility)
-    if fallback_metrics:
-        fb_msg = f"Serving last-ditch modeled fallback for observed metrics: {', '.join(fallback_metrics)}"
-        om_sub["observed_fallback"] = SourceStatus(
-            status="degraded",
-            fetched_at_utc=generated_at_utc,
-            error=fb_msg,
-        )
-        om_errors.append(fb_msg)
-
+    # Finalize open_meteo SourceStatus based strictly on Open-Meteo's own health
     om_statuses = {item.status for item in om_sub.values()}
     if om_forecast is None and om_aq is None:
         om_level: StatusLevel = "stale" if "stale" in om_statuses else "offline"
