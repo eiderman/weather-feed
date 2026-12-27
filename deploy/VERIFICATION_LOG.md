@@ -116,11 +116,12 @@ python -m weatherstation.verification_log \
 
 ---
 
-## Step 3: Add Indexes & Run Ad-Hoc SQL on Your Workstation
+## Step 3: Ad-Hoc SQL & Optional Temporary Indexes on Your Workstation
 
-On your exported workstation copy (not the Pi), add indexes to make ad-hoc SQL queries instant:
+Adding secondary indexes is **not required**—the built-in scoring CLI scans in a single pass, and unindexed SQLite queries over a few months of data are already fast on a workstation. If you are running many iterative ad-hoc SQL joins on an exported copy (never on the Pi), adding temporary secondary indexes can speed them up:
 
 ```sql
+-- Optional: speeds up repeated ad-hoc joins on an exported copy; safe to drop afterward
 CREATE INDEX IF NOT EXISTS idx_forecast_metric_source_valid
     ON forecast_records (metric, source, valid_time_utc);
 
