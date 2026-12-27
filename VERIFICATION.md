@@ -1,15 +1,74 @@
 # Verification Instructions
 
-Use this checklist in a clean session to verify the current WeatherStation NWS client and examples.
+Use this checklist in a clean session to verify the WeatherStation aggregator, synthetic alerts engine, and upstream API clients.
 
-## 1. Environment
+## 1. Unit Tests & JSON Schema Drift Check (Offline)
+
+```bash
+uv run --offline --isolated --with-editable . --with pytest pytest -v
+```
+
+Expected:
+- All tests pass (including `tests/test_alerts.py` and `tests/test_aggregator.py::test_checked_in_json_schema_matches_model`).
+
+## 2. Unified End-to-End Snapshot Collection (Live APIs)
+
+Requires `NWS_USER_AGENT` set in the environment (e.g. `export NWS_USER_AGENT="(WeatherStation, you@example.com)"`).
+
+```bash
+uv run --isolated --with-editable . python -m weatherstation.collect \
+  --config sites/old_blewett_pass.json \
+  --out /tmp/weather_verify.json
+```
+
+### 2a. Machine-Check Unified Snapshot & Synthetic Alerts
+
+```bash
+uv run --offline --isolated --with-editable . python - <<'PY'
+import json
+from pathlib import Path
+from weatherstation.schema import WeatherSnapshot, build_json_schema
+
+raw = json.loads(Path("/tmp/weather_verify.json").read_text(encoding="utf-8"))
+snap = WeatherSnapshot.model_validate(raw)
+
+assert snap.schema_version == "1.0"
+assert snap.meta.generated_at_utc.endswith("Z")
+assert snap.units["temperature"] == "°C"
+assert snap.units["snow_depth"] == "m"
+assert snap.units["precipitation"] == "mm"
+assert snap.units["wind_speed"] == "m/s"
+
+for source in ("open_meteo", "nws", "snotel", "cwop", "astronomy"):
+    assert source in snap.source_status, f"Missing source_status[{source}]"
+
+# Verify deterministic synthetic alert structure and ordering
+rank = {"prime": 0, "watch": 1, "advisory": 2, "info": 3}
+keys = [(rank[a.severity], a.category, a.id) for a in snap.alerts.synthetic]
+assert keys == sorted(keys), f"Synthetic alerts not deterministically sorted: {keys}"
+
+checked_in_schema = json.loads(Path("schema/weather_snapshot.schema.json").read_text(encoding="utf-8"))
+assert checked_in_schema == build_json_schema(), "schema/weather_snapshot.schema.json drifted from model"
+
+print(
+    f"Unified snapshot OK: generated_at={snap.meta.generated_at_utc}, "
+    f"nws_alerts={len(snap.alerts.nws)}, synthetic_alerts={len(snap.alerts.synthetic)}"
+)
+PY
+```
+
+---
+
+## 3. Legacy NWS Client & Prototype Snapshot Checks
+
+### Environment
 
 - Open a terminal at the repo root:
   - `c:\Users\iamei\Projects\WeatherStation`
 - Use this Python interpreter:
   - `C:/Users/iamei/anaconda3/python.exe`
 
-## 2. Install Package (Editable)
+### Install Package (Editable)
 
 ```powershell
 & 'C:/Users/iamei/anaconda3/python.exe' -m pip install -e .

@@ -23,6 +23,7 @@ from snotel.sync import HistoricalComparison, HistoricalMetricStats, SnotelDelta
 from weatherstation_nws import NWSClient
 from weatherstation_units import CANONICAL_METRIC_UNITS, degrees_to_cardinal
 
+from .alerts import evaluate_synthetic_alerts
 from .config import SiteConfig
 from .cwop import SurfaceObservation, fetch_cwop_observation
 from .formatting import SourceStatus, StatusLevel, round_opt, to_utc_iso
@@ -1471,6 +1472,24 @@ async def build_weather_snapshot(
         else (round(om_forecast.elevation.m) if om_forecast is not None and om_forecast.elevation is not None else None)
     )
 
+    forecast_section = ForecastSection(
+        primary_source="open_meteo",
+        nws_zones=nws_zones,
+        open_meteo_hourly=open_meteo_hourly,
+        open_meteo_daily=open_meteo_daily,
+    )
+    synthetic_alerts = evaluate_synthetic_alerts(
+        config=cfg,
+        current=current_conditions,
+        forecast=forecast_section,
+        snowpack=snowpack_section,
+        air_quality=air_quality_section,
+        aurora=aurora_section,
+        astronomy=astronomy_section,
+        generated_at_utc=generated_at_utc,
+        now_utc=now_utc,
+    )
+
     return WeatherSnapshot(
         units=dict(CANONICAL_METRIC_UNITS),
         meta=SnapshotMeta(
@@ -1490,14 +1509,9 @@ async def build_weather_snapshot(
             madis_station_id=cfg.madis_station_id,
         ),
         source_status=dict(sorted(source_status.items())),
-        alerts=AlertsSection(nws=nws_alerts, synthetic=[]),
+        alerts=AlertsSection(nws=nws_alerts, synthetic=synthetic_alerts),
         current=current_conditions,
-        forecast=ForecastSection(
-            primary_source="open_meteo",
-            nws_zones=nws_zones,
-            open_meteo_hourly=open_meteo_hourly,
-            open_meteo_daily=open_meteo_daily,
-        ),
+        forecast=forecast_section,
         snowpack=snowpack_section,
         air_quality=air_quality_section,
         aurora=aurora_section,

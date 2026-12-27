@@ -1,6 +1,17 @@
 """Core foundation, schema, NWS fusion, and unified aggregator for Old Blewett Pass."""
 
 from .aggregator import build_weather_snapshot
+from .alerts import (
+    DEFAULT_ALERT_THRESHOLDS,
+    AlertThresholds,
+    evaluate_air_quality_alert,
+    evaluate_aurora_alert,
+    evaluate_heat_solar_alert,
+    evaluate_meteor_shower_alerts,
+    evaluate_snapshot_alerts,
+    evaluate_snow_level_alert,
+    evaluate_synthetic_alerts,
+)
 from .config import SiteConfig, load_site_config
 from .cwop import SurfaceObservation, derive_madis_station_id, fetch_cwop_observation
 from .formatting import SourceStatus, round_opt, to_deterministic_json, to_utc_iso
@@ -21,7 +32,9 @@ from .schema import (
 )
 
 __all__ = [
+    "DEFAULT_ALERT_THRESHOLDS",
     "SCHEMA_VERSION",
+    "AlertThresholds",
     "NWSFusionResult",
     "SiteConfig",
     "SourceStatus",
@@ -32,6 +45,13 @@ __all__ = [
     "build_weather_snapshot",
     "deduplicate_nws_alerts",
     "derive_madis_station_id",
+    "evaluate_air_quality_alert",
+    "evaluate_aurora_alert",
+    "evaluate_heat_solar_alert",
+    "evaluate_meteor_shower_alerts",
+    "evaluate_snapshot_alerts",
+    "evaluate_snow_level_alert",
+    "evaluate_synthetic_alerts",
     "export_json_schema",
     "extract_snow_accumulations",
     "extract_snow_level_feet",
