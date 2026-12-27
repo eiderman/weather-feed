@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+import pytest
 
 from snotel import (
     AWDBClient,
@@ -76,20 +77,20 @@ def test_summarize_observations_daily_deltas_and_outliers() -> None:
     assert summary.station_triplet == triplet
     assert summary.duration is Duration.DAILY
     assert summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
-    assert summary.snwd_in == 41.5
-    assert summary.wteq_in == 12.8
-    assert summary.tobs_f == 27.4  # outlier -999.0 skipped
-    assert summary.tmax_f == 34.2
-    assert summary.tmin_f == 19.8
-    assert summary.prec_in == 22.9
-    assert summary.water_year_precip_in == 22.9
-    assert summary.deltas.snwd_24h_in == 3.5
-    assert summary.deltas.snwd_48h_in == 7.5
-    assert summary.deltas.snwd_72h_in == 11.5
-    assert summary.deltas.wteq_24h_in == 0.8
-    assert summary.deltas.prec_24h_in == 0.9
-    assert summary.deltas.prec_48h_in == 1.4
-    assert summary.deltas.prec_72h_in == 2.9
+    assert summary.snwd is not None and summary.snwd.in_ == pytest.approx(41.5)
+    assert summary.wteq is not None and summary.wteq.in_ == pytest.approx(12.8)
+    assert summary.tobs is not None and summary.tobs.f == pytest.approx(27.4)  # outlier -999.0 skipped
+    assert summary.tmax is not None and summary.tmax.f == pytest.approx(34.2)
+    assert summary.tmin is not None and summary.tmin.f == pytest.approx(19.8)
+    assert summary.prec is not None and summary.prec.in_ == pytest.approx(22.9)
+    assert summary.water_year_precip is not None and summary.water_year_precip.in_ == pytest.approx(22.9)
+    assert summary.deltas.snwd_24h is not None and summary.deltas.snwd_24h.in_ == pytest.approx(3.5)
+    assert summary.deltas.snwd_48h is not None and summary.deltas.snwd_48h.in_ == pytest.approx(7.5)
+    assert summary.deltas.snwd_72h is not None and summary.deltas.snwd_72h.in_ == pytest.approx(11.5)
+    assert summary.deltas.wteq_24h is not None and summary.deltas.wteq_24h.in_ == pytest.approx(0.8)
+    assert summary.deltas.prec_24h is not None and summary.deltas.prec_24h.in_ == pytest.approx(0.9)
+    assert summary.deltas.prec_48h is not None and summary.deltas.prec_48h.in_ == pytest.approx(1.4)
+    assert summary.deltas.prec_72h is not None and summary.deltas.prec_72h.in_ == pytest.approx(2.9)
     assert summary.historical_comparison is None
 
 
@@ -139,9 +140,9 @@ def test_store_get_summary_daily_and_hourly_with_midnight_preference(tmp_path: P
         daily_summary = await store.get_summary(triplet)  # defaults to DAILY
         assert daily_summary.duration is Duration.DAILY
         assert daily_summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
-        assert daily_summary.snwd_in == 40.0
-        assert daily_summary.deltas.snwd_24h_in == 4.0
-        assert daily_summary.deltas.prec_24h_in == 0.6
+        assert daily_summary.snwd is not None and daily_summary.snwd.in_ == pytest.approx(40.0)
+        assert daily_summary.deltas.snwd_24h is not None and daily_summary.deltas.snwd_24h.in_ == pytest.approx(4.0)
+        assert daily_summary.deltas.prec_24h is not None and daily_summary.deltas.prec_24h.in_ == pytest.approx(0.6)
 
         hist = daily_summary.historical_comparison
         assert hist is not None
@@ -149,9 +150,9 @@ def test_store_get_summary_daily_and_hourly_with_midnight_preference(tmp_path: P
         assert hist.snwd is not None
         # Prior years per-year medians: [21.0, 30.0, 40.0, 50.0] -> median = 35.0
         assert hist.snwd.sample_years == 4
-        assert hist.snwd.median == 35.0
-        assert hist.snwd.min == 21.0
-        assert hist.snwd.max == 50.0
+        assert hist.snwd.median is not None and hist.snwd.median.in_ == pytest.approx(35.0)
+        assert hist.snwd.min is not None and hist.snwd.min.in_ == pytest.approx(21.0)
+        assert hist.snwd.max is not None and hist.snwd.max.in_ == pytest.approx(50.0)
         assert hist.snwd.percent_of_median == 114.3
         assert hist.snwd.percentile == 62.5
 
@@ -159,14 +160,15 @@ def test_store_get_summary_daily_and_hourly_with_midnight_preference(tmp_path: P
         assert hourly_summary.duration is Duration.HOURLY
         # Fixed PST in July: 06:00 PST -> 14:00:00Z
         assert hourly_summary.observed_at == datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
-        assert hourly_summary.snwd_in == 2.0
-        assert hourly_summary.tobs_f == 62.5
-        assert hourly_summary.deltas.snwd_24h_in == -2.0
+        assert hourly_summary.snwd is not None and hourly_summary.snwd.in_ == pytest.approx(2.0)
+        assert hourly_summary.tobs is not None and hourly_summary.tobs.f == pytest.approx(62.5)
+        assert hourly_summary.deltas.snwd_24h is not None and hourly_summary.deltas.snwd_24h.in_ == pytest.approx(-2.0)
         assert hourly_summary.historical_comparison is not None
         assert hourly_summary.historical_comparison.snwd is not None
         assert hourly_summary.historical_comparison.snwd.sample_years == 1
         # Prefers the 00:00 PST midnight reading (10.0) over midday (18.0)
-        assert hourly_summary.historical_comparison.snwd.median == 10.0
+        assert hourly_summary.historical_comparison.snwd.median is not None
+        assert hourly_summary.historical_comparison.snwd.median.in_ == pytest.approx(10.0)
 
     asyncio.run(_run())
 
@@ -203,13 +205,13 @@ def test_summarize_snotel_live_stateless() -> None:
         assert len(requested_paths) == 1
         assert "/daily/352:WA:SNTL/2026-02-16,2026-02-21/" in requested_paths[0]
         assert summary.observed_at == datetime(2026, 2, 21, 8, 0, tzinfo=timezone.utc)
-        assert summary.snwd_in == 38.0
-        assert summary.wteq_in == 11.6
-        assert summary.tobs_f == 26.5
-        assert summary.tmax_f == 33.4
-        assert summary.tmin_f == 20.2
-        assert summary.deltas.snwd_24h_in == 3.0
-        assert summary.deltas.prec_24h_in == 0.8
+        assert summary.snwd is not None and summary.snwd.in_ == pytest.approx(38.0)
+        assert summary.wteq is not None and summary.wteq.in_ == pytest.approx(11.6)
+        assert summary.tobs is not None and summary.tobs.f == pytest.approx(26.5)
+        assert summary.tmax is not None and summary.tmax.f == pytest.approx(33.4)
+        assert summary.tmin is not None and summary.tmin.f == pytest.approx(20.2)
+        assert summary.deltas.snwd_24h is not None and summary.deltas.snwd_24h.in_ == pytest.approx(3.0)
+        assert summary.deltas.prec_24h is not None and summary.deltas.prec_24h.in_ == pytest.approx(0.8)
         assert summary.historical_comparison is None
 
     asyncio.run(_run())
@@ -337,9 +339,9 @@ def test_replace_and_update_daily_history(tmp_path: Path, monkeypatch) -> None:
         store = SnotelSQLiteStore(db_path)
         summary = await store.get_summary(triplet, duration=Duration.DAILY)
         assert summary.observed_at == datetime(2026, 2, 22, 8, 0, tzinfo=timezone.utc)
-        assert summary.snwd_in == 35.0
-        assert summary.deltas.snwd_24h_in == 3.0
-        assert summary.deltas.snwd_48h_in == 5.0
+        assert summary.snwd is not None and summary.snwd.in_ == pytest.approx(35.0)
+        assert summary.deltas.snwd_24h is not None and summary.deltas.snwd_24h.in_ == pytest.approx(3.0)
+        assert summary.deltas.snwd_48h is not None and summary.deltas.snwd_48h.in_ == pytest.approx(5.0)
 
     asyncio.run(_run())
 
@@ -359,14 +361,14 @@ def test_qc_flags_s_and_r_filtered_in_summary_and_null_outliers(tmp_path: Path) 
         ]
         # Stateless summary filters S/R
         stateless = summarize_observations(triplet, obs, duration=Duration.DAILY)
-        assert stateless.snwd_in == 30.0
-        assert stateless.wteq_in == 10.0
+        assert stateless.snwd is not None and stateless.snwd.in_ == pytest.approx(30.0)
+        assert stateless.wteq is not None and stateless.wteq.in_ == pytest.approx(10.0)
 
         # SQLite summary filters S/R before outlier cleanup
         await store.upsert_observations(obs)
         db_summary = await store.get_summary(triplet, duration=Duration.DAILY)
-        assert db_summary.snwd_in == 30.0
-        assert db_summary.wteq_in == 10.0
+        assert db_summary.snwd is not None and db_summary.snwd.in_ == pytest.approx(30.0)
+        assert db_summary.wteq is not None and db_summary.wteq.in_ == pytest.approx(10.0)
 
         # null_outliers nulls S/R rows in SQLite
         nulled = await store.null_outliers(station_triplet=triplet, duration="DAILY", columns=["snwd", "wteq"])

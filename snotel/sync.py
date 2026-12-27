@@ -15,6 +15,8 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from weatherstation_units import Length, Temperature
+
 from .client import (
     AWDBClient,
     DEFAULT_AWDB_BASE_URL,
@@ -1121,25 +1123,25 @@ async def clean_hourly_outliers(
 class SnotelDeltas:
     """24h / 48h / 72h deltas for snow depth, SWE, and accumulated precipitation."""
 
-    snwd_24h_in: float | None = None
-    snwd_48h_in: float | None = None
-    snwd_72h_in: float | None = None
-    wteq_24h_in: float | None = None
-    wteq_48h_in: float | None = None
-    wteq_72h_in: float | None = None
-    prec_24h_in: float | None = None
-    prec_48h_in: float | None = None
-    prec_72h_in: float | None = None
+    snwd_24h: Length | None = None
+    snwd_48h: Length | None = None
+    snwd_72h: Length | None = None
+    wteq_24h: Length | None = None
+    wteq_48h: Length | None = None
+    wteq_72h: Length | None = None
+    prec_24h: Length | None = None
+    prec_48h: Length | None = None
+    prec_72h: Length | None = None
 
 
 @dataclass(slots=True, frozen=True)
 class HistoricalMetricStats:
     """Historical day-of-year comparison statistics across prior years."""
 
-    current: float | None = None
-    median: float | None = None
-    min: float | None = None
-    max: float | None = None
+    current: Length | None = None
+    median: Length | None = None
+    min: Length | None = None
+    max: Length | None = None
     percent_of_median: float | None = None
     percentile: float | None = None
     sample_years: int = 0
@@ -1158,18 +1160,18 @@ class HistoricalComparison:
 
 @dataclass(slots=True, frozen=True)
 class SnotelSummary:
-    """Typed summary of current SNOTEL conditions, recent deltas, and historical context."""
+    """Typed summary of current SNOTEL conditions, recent deltas, and historical context (metric)."""
 
     station_triplet: str
     duration: Duration = Duration.DAILY
     observed_at: datetime | None = None
-    snwd_in: float | None = None
-    wteq_in: float | None = None
-    tobs_f: float | None = None
-    tmax_f: float | None = None
-    tmin_f: float | None = None
-    prec_in: float | None = None
-    water_year_precip_in: float | None = None
+    snwd: Length | None = None
+    wteq: Length | None = None
+    tobs: Temperature | None = None
+    tmax: Temperature | None = None
+    tmin: Temperature | None = None
+    prec: Length | None = None
+    water_year_precip: Length | None = None
     deltas: SnotelDeltas = field(default_factory=SnotelDeltas)
     historical_comparison: HistoricalComparison | None = None
 
@@ -1202,7 +1204,7 @@ def _compute_delta(
     hours: int,
     tolerance: timedelta,
     non_negative: bool = False,
-) -> float | None:
+) -> Length | None:
     if len(series) < 2:
         return None
     latest_dt, latest_val = series[-1]
@@ -1216,10 +1218,10 @@ def _compute_delta(
             best_val = val
     if best_val is None:
         return None
-    delta = latest_val - best_val
-    if non_negative and delta < 0:
+    delta_in = latest_val - best_val
+    if non_negative and delta_in < 0:
         return None
-    return _round_clean(delta, 2)
+    return Length.from_in(delta_in)
 
 
 def _doy_leap(month: int, day: int) -> int:
@@ -1244,24 +1246,29 @@ def _cohort_year(obs_date: date, target_date: date, window_days: int) -> int | N
     return cohort
 
 
-def _build_metric_stats(current: float | None, per_year_values: list[float]) -> HistoricalMetricStats | None:
-    if not per_year_values:
+def _build_metric_stats(
+    current: Length | None,
+    per_year_values_in: list[float],
+) -> HistoricalMetricStats | None:
+    if not per_year_values_in:
         return None
-    med = float(median(per_year_values))
-    pct_of_median = _round_clean((current / med) * 100.0, 1) if (current is not None and med > 0) else None
+    per_year_lengths = [Length.from_in(val) for val in per_year_values_in]
+    med_m = float(median(item.m for item in per_year_lengths))
+    med = Length.from_m(med_m)
+    pct_of_median = _round_clean((current.m / med.m) * 100.0, 1) if (current is not None and med.m > 0) else None
     percentile: float | None = None
     if current is not None:
-        below = sum(1 for val in per_year_values if val < current)
-        equal = sum(1 for val in per_year_values if val == current)
-        percentile = _round_clean(((below + 0.5 * equal) / len(per_year_values)) * 100.0, 1)
+        below = sum(1 for item in per_year_lengths if item < current)
+        equal = sum(1 for item in per_year_lengths if item == current)
+        percentile = _round_clean(((below + 0.5 * equal) / len(per_year_lengths)) * 100.0, 1)
     return HistoricalMetricStats(
-        current=_round_clean(current, 2),
-        median=_round_clean(med, 2),
-        min=_round_clean(min(per_year_values), 2),
-        max=_round_clean(max(per_year_values), 2),
+        current=current,
+        median=med,
+        min=min(per_year_lengths),
+        max=max(per_year_lengths),
         percent_of_median=pct_of_median,
         percentile=percentile,
-        sample_years=len(per_year_values),
+        sample_years=len(per_year_lengths),
     )
 
 
@@ -1337,9 +1344,9 @@ def _summarize_rows(
     latest_tmin = tmin_series[-1] if tmin_series else None
     latest_prec = prec_series[-1] if prec_series else None
 
-    water_year_precip: float | None = None
+    water_year_precip: Length | None = None
     if latest_prec is not None:
-        water_year_precip = _round_clean(latest_prec[1], 2)
+        water_year_precip = Length.from_in(latest_prec[1])
     elif prcp_series and latest_dt_utc is not None:
         latest_pst_date = latest_dt_utc.astimezone(SNOTEL_FIXED_PST).date()
         wy_start_year = latest_pst_date.year if latest_pst_date.month >= 10 else latest_pst_date.year - 1
@@ -1349,29 +1356,29 @@ def _summarize_rows(
             for dt_utc, val in prcp_series
             if wy_start <= dt_utc.astimezone(SNOTEL_FIXED_PST).date() <= latest_pst_date
         )
-        water_year_precip = _round_clean(wy_sum, 2)
+        water_year_precip = Length.from_in(wy_sum)
 
     return SnotelSummary(
         station_triplet=station_triplet,
         duration=duration,
         observed_at=latest_dt_utc,
-        snwd_in=_round_clean(latest_snwd[1], 2) if latest_snwd is not None else None,
-        wteq_in=_round_clean(latest_wteq[1], 2) if latest_wteq is not None else None,
-        tobs_f=_round_clean(latest_tobs[1], 1) if latest_tobs is not None else None,
-        tmax_f=_round_clean(latest_tmax[1], 1) if latest_tmax is not None else None,
-        tmin_f=_round_clean(latest_tmin[1], 1) if latest_tmin is not None else None,
-        prec_in=_round_clean(latest_prec[1], 2) if latest_prec is not None else None,
-        water_year_precip_in=water_year_precip,
+        snwd=Length.from_in(latest_snwd[1]) if latest_snwd is not None else None,
+        wteq=Length.from_in(latest_wteq[1]) if latest_wteq is not None else None,
+        tobs=Temperature.from_f(latest_tobs[1]) if latest_tobs is not None else None,
+        tmax=Temperature.from_f(latest_tmax[1]) if latest_tmax is not None else None,
+        tmin=Temperature.from_f(latest_tmin[1]) if latest_tmin is not None else None,
+        prec=Length.from_in(latest_prec[1]) if latest_prec is not None else None,
+        water_year_precip=water_year_precip,
         deltas=SnotelDeltas(
-            snwd_24h_in=_compute_delta(snwd_series, hours=24, tolerance=tolerance),
-            snwd_48h_in=_compute_delta(snwd_series, hours=48, tolerance=tolerance),
-            snwd_72h_in=_compute_delta(snwd_series, hours=72, tolerance=tolerance),
-            wteq_24h_in=_compute_delta(wteq_series, hours=24, tolerance=tolerance),
-            wteq_48h_in=_compute_delta(wteq_series, hours=48, tolerance=tolerance),
-            wteq_72h_in=_compute_delta(wteq_series, hours=72, tolerance=tolerance),
-            prec_24h_in=_compute_delta(prec_series, hours=24, tolerance=tolerance, non_negative=True),
-            prec_48h_in=_compute_delta(prec_series, hours=48, tolerance=tolerance, non_negative=True),
-            prec_72h_in=_compute_delta(prec_series, hours=72, tolerance=tolerance, non_negative=True),
+            snwd_24h=_compute_delta(snwd_series, hours=24, tolerance=tolerance),
+            snwd_48h=_compute_delta(snwd_series, hours=48, tolerance=tolerance),
+            snwd_72h=_compute_delta(snwd_series, hours=72, tolerance=tolerance),
+            wteq_24h=_compute_delta(wteq_series, hours=24, tolerance=tolerance),
+            wteq_48h=_compute_delta(wteq_series, hours=48, tolerance=tolerance),
+            wteq_72h=_compute_delta(wteq_series, hours=72, tolerance=tolerance),
+            prec_24h=_compute_delta(prec_series, hours=24, tolerance=tolerance, non_negative=True),
+            prec_48h=_compute_delta(prec_series, hours=48, tolerance=tolerance, non_negative=True),
+            prec_72h=_compute_delta(prec_series, hours=72, tolerance=tolerance, non_negative=True),
         ),
         historical_comparison=historical_comparison,
     )
@@ -1463,8 +1470,8 @@ def _summarize_sqlite_sync(
         ]
         summary = _summarize_rows(station_triplet=station_triplet, duration=duration, rows=recent_rows)
 
-        water_year_precip = summary.water_year_precip_in
-        if summary.prec_in is None:
+        water_year_precip = summary.water_year_precip
+        if summary.prec is None:
             wy_start_year = latest_pst_date.year if latest_pst_date.month >= 10 else latest_pst_date.year - 1
             wy_start = f"{wy_start_year:04d}-10-01"
             prcp_rows = conn.execute(
@@ -1482,7 +1489,7 @@ def _summarize_sqlite_sync(
                 and date(wy_start_year, 10, 1) <= parse_snotel_timestamp(end_date).astimezone(SNOTEL_FIXED_PST).date() <= latest_pst_date
             ]
             if valid_prcp:
-                water_year_precip = _round_clean(sum(valid_prcp), 2)
+                water_year_precip = Length.from_in(sum(valid_prcp))
 
         # Widen SQL pre-filter by ±1 day so UTC-shifted timestamps near midnight are never missed.
         target_doy = _doy_leap(latest_pst_date.month, latest_pst_date.day)
@@ -1527,15 +1534,15 @@ def _summarize_sqlite_sync(
             prec_by_year[cohort].append((is_midnight, float(prec)))
 
     snwd_stats = _build_metric_stats(
-        summary.snwd_in,
+        summary.snwd,
         [float(median(_select_year_values(vals))) for vals in snwd_by_year.values() if vals],
     )
     wteq_stats = _build_metric_stats(
-        summary.wteq_in,
+        summary.wteq,
         [float(median(_select_year_values(vals))) for vals in wteq_by_year.values() if vals],
     )
     prec_stats = _build_metric_stats(
-        summary.prec_in,
+        summary.prec,
         [float(median(_select_year_values(vals))) for vals in prec_by_year.values() if vals],
     )
 
@@ -1553,13 +1560,13 @@ def _summarize_sqlite_sync(
         station_triplet=summary.station_triplet,
         duration=summary.duration,
         observed_at=summary.observed_at,
-        snwd_in=summary.snwd_in,
-        wteq_in=summary.wteq_in,
-        tobs_f=summary.tobs_f,
-        tmax_f=summary.tmax_f,
-        tmin_f=summary.tmin_f,
-        prec_in=summary.prec_in,
-        water_year_precip_in=water_year_precip,
+        snwd=summary.snwd,
+        wteq=summary.wteq,
+        tobs=summary.tobs,
+        tmax=summary.tmax,
+        tmin=summary.tmin,
+        prec=summary.prec,
+        water_year_precip=water_year_precip,
         deltas=summary.deltas,
         historical_comparison=historical,
     )
