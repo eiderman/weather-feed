@@ -594,7 +594,7 @@ def extract_observation_records(snapshot: WeatherSnapshot) -> list[ObservationRe
 
 
 class VerificationLogStore:
-    """Compact Pi-local SQLite store (WAL mode) for forecast verification archiving and scoring."""
+    """Append-only Pi-local SQLite store (WAL mode, no indexes) for forecast verification."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -608,6 +608,7 @@ class VerificationLogStore:
         return conn
 
     def init_schema(self) -> None:
+        """Create append-only tables with no secondary or composite indexes for lean Pi writes."""
         with self._connect() as conn:
             conn.executescript(
                 """
@@ -618,22 +619,16 @@ class VerificationLogStore:
                     source TEXT NOT NULL,
                     metric TEXT NOT NULL,
                     value REAL NOT NULL,
-                    unit TEXT NOT NULL,
-                    PRIMARY KEY (issued_at_utc, valid_time_utc, source, metric)
+                    unit TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS idx_forecast_metric_source_valid
-                    ON forecast_records (metric, source, valid_time_utc);
 
                 CREATE TABLE IF NOT EXISTS observation_records (
                     observed_at_utc TEXT NOT NULL,
                     source TEXT NOT NULL,
                     metric TEXT NOT NULL,
                     value REAL NOT NULL,
-                    unit TEXT NOT NULL,
-                    PRIMARY KEY (observed_at_utc, source, metric)
+                    unit TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS idx_observation_metric_time
-                    ON observation_records (metric, observed_at_utc);
                 """
             )
 
@@ -646,7 +641,7 @@ class VerificationLogStore:
             before = conn.total_changes
             conn.executemany(
                 """
-                INSERT OR IGNORE INTO forecast_records (
+                INSERT INTO forecast_records (
                     issued_at_utc, valid_time_utc, lead_hours, source, metric, value, unit
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
@@ -674,7 +669,7 @@ class VerificationLogStore:
             before = conn.total_changes
             conn.executemany(
                 """
-                INSERT OR IGNORE INTO observation_records (
+                INSERT INTO observation_records (
                     observed_at_utc, source, metric, value, unit
                 ) VALUES (?, ?, ?, ?, ?)
                 """,
@@ -692,7 +687,7 @@ class VerificationLogStore:
             return conn.total_changes - before
 
     def log_snapshot(self, snapshot: WeatherSnapshot) -> VerificationCounts:
-        """Extract and idempotently insert forecast + observation records from a WeatherSnapshot."""
+        """Extract and append forecast + observation records from a WeatherSnapshot."""
         forecasts = extract_forecast_records(snapshot)
         observations = extract_observation_records(snapshot)
         self.init_schema()
@@ -701,7 +696,7 @@ class VerificationLogStore:
             if forecasts:
                 conn.executemany(
                     """
-                    INSERT OR IGNORE INTO forecast_records (
+                    INSERT INTO forecast_records (
                         issued_at_utc, valid_time_utc, lead_hours, source, metric, value, unit
                     ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
@@ -724,7 +719,7 @@ class VerificationLogStore:
             if observations:
                 conn.executemany(
                     """
-                    INSERT OR IGNORE INTO observation_records (
+                    INSERT INTO observation_records (
                         observed_at_utc, source, metric, value, unit
                     ) VALUES (?, ?, ?, ?, ?)
                     """,
@@ -817,14 +812,28 @@ class VerificationLogStore:
                 o_params,
             ).fetchall()
 
-        # Index observations by metric for fast exact and tolerance-based lookup.
+        # Deduplicate append-only observations by (observed_at_utc, source, metric) at read time.
+        dedup_obs: dict[tuple[str, str, str], float] = {}
+        for obs_iso, o_src, o_metric, o_val, _o_unit in obs_rows:
+            dedup_obs[(obs_iso, o_src, o_metric)] = float(o_val)
+
+        # Index deduplicated observations by metric for fast exact and tolerance-based lookup.
         obs_exact: dict[tuple[str, str], list[tuple[str, float]]] = defaultdict(list)
         obs_by_metric: dict[str, list[tuple[datetime, str, float]]] = defaultdict(list)
-        for obs_iso, o_src, o_metric, o_val, _o_unit in obs_rows:
-            obs_exact[(o_metric, obs_iso)].append((o_src, float(o_val)))
+        for (obs_iso, o_src, o_metric), o_val in dedup_obs.items():
+            obs_exact[(o_metric, obs_iso)].append((o_src, o_val))
             obs_dt = _parse_iso_utc(obs_iso)
             if obs_dt is not None:
-                obs_by_metric[o_metric].append((obs_dt, o_src, float(o_val)))
+                obs_by_metric[o_metric].append((obs_dt, o_src, o_val))
+
+        # Deduplicate append-only forecasts by (issued_at_utc, valid_time_utc, source, metric).
+        dedup_forecasts: dict[tuple[str, str, str, str], tuple[float, float, str]] = {}
+        for issued_iso, valid_iso, lead_hours, f_source, f_metric, f_val, f_unit in forecast_rows:
+            dedup_forecasts[(issued_iso, valid_iso, f_source, f_metric)] = (
+                float(lead_hours),
+                float(f_val),
+                f_unit,
+            )
 
         tolerance_seconds = max(0, match_tolerance_minutes) * 60
 
@@ -859,13 +868,13 @@ class VerificationLogStore:
         errors_by_key: dict[tuple[str, str, str], list[float]] = defaultdict(list)
         units_by_key: dict[tuple[str, str, str], str] = {}
 
-        for _issued, valid_iso, lead_hours, f_source, f_metric, f_val, f_unit in forecast_rows:
+        for (_issued, valid_iso, f_source, f_metric), (lead_hours, f_val, f_unit) in dedup_forecasts.items():
             obs_val = _find_observation(f_metric, valid_iso)
             if obs_val is None:
                 continue
-            bucket = lead_bucket_for_hours(float(lead_hours))
+            bucket = lead_bucket_for_hours(lead_hours)
             key = (f_metric, f_source, bucket)
-            errors_by_key[key].append(float(f_val) - obs_val)
+            errors_by_key[key].append(f_val - obs_val)
             units_by_key[key] = f_unit
 
         bucket_rank = {name: idx for idx, name in enumerate(LEAD_BUCKET_ORDER)}

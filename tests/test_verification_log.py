@@ -251,7 +251,7 @@ def _make_full_snapshot(
     )
 
 
-def test_extract_and_log_snapshot_records_all_sources_and_is_idempotent(tmp_path: Path) -> None:
+def test_extract_and_log_snapshot_records_all_sources_append_only_without_indexes(tmp_path: Path) -> None:
     db_path = tmp_path / "forecast_verification.sqlite"
     store = VerificationLogStore(db_path)
     snapshot = _make_full_snapshot(cwop_active=True)
@@ -260,10 +260,13 @@ def test_extract_and_log_snapshot_records_all_sources_and_is_idempotent(tmp_path
     assert counts1.forecasts_inserted > 0
     assert counts1.observations_inserted > 0
 
-    # Verify WAL mode is active
+    # Verify WAL mode is active and there are zero indexes on the Pi DB (pure append-only)
     with sqlite3.connect(str(db_path)) as conn:
         journal_mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
         assert journal_mode.lower() == "wal"
+
+        indexes = conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
+        assert indexes == []
 
         forecast_sources = {
             row[0] for row in conn.execute("SELECT DISTINCT source FROM forecast_records").fetchall()
@@ -315,10 +318,13 @@ def test_extract_and_log_snapshot_records_all_sources_and_is_idempotent(tmp_path
         ).fetchone()
         assert yest_tmax == (0.5,)
 
-    # Re-logging the exact same snapshot must insert 0 duplicate rows
+    # Re-logging appends rows (append-only on Pi), while scoring deduplicates identically
+    scores_before = store.compute_scores(days=None)
     counts2 = store.log_snapshot(snapshot)
-    assert counts2.forecasts_inserted == 0
-    assert counts2.observations_inserted == 0
+    assert counts2.forecasts_inserted == counts1.forecasts_inserted
+    assert counts2.observations_inserted == counts1.observations_inserted
+    scores_after = store.compute_scores(days=None)
+    assert scores_after == scores_before
 
 
 def test_modeled_open_meteo_fallbacks_are_never_logged_as_observations() -> None:
