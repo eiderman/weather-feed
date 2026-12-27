@@ -43,9 +43,9 @@ class LocationInfo(_SnapshotModel):
     timezone: str
     nws_alert_zones: list[str] = Field(default_factory=list)
     nws_snow_zones: list[str] = Field(default_factory=list)
-    snotel_triplet: str
-    cwop_station_id: str
-    madis_station_id: str
+    snotel_triplet: str | None = None
+    cwop_station_id: str | None = None
+    madis_station_id: str | None = None
 
 
 class NWSAlertItem(_SnapshotModel):

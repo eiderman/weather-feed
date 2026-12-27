@@ -391,11 +391,13 @@ def _resolve_current_conditions(
     snotel: SnotelSummary | None,
     open_meteo: ForecastResponse | None,
     yesterday_local: date,
+    cwop_enabled: bool = True,
+    snotel_enabled: bool = True,
 ) -> tuple[CurrentConditions, list[str]]:
     """Apply source priority rules to emit pre-interpreted current conditions and fallback metric names."""
     om_cur = open_meteo.current if open_meteo is not None else None
     om_time = to_utc_iso(om_cur.time) if om_cur is not None else None
-    cwop_active = cwop is not None and cwop.status == "active"
+    cwop_active = cwop_enabled and cwop is not None and cwop.status == "active"
     cwop_time = to_utc_iso(cwop.observed_at) if cwop is not None else None
     snotel_time = to_utc_iso(snotel.observed_at) if snotel is not None else None
 
@@ -409,7 +411,7 @@ def _resolve_current_conditions(
             is_fallback=False,
             observed_at_utc=cwop_time,
         )
-    elif snotel is not None and snotel.tobs is not None:
+    elif snotel_enabled and snotel is not None and snotel.tobs is not None:
         temperature = ResolvedMetric(
             value=round_opt(snotel.tobs.c, 1),
             source="snotel",
@@ -417,12 +419,14 @@ def _resolve_current_conditions(
             observed_at_utc=snotel_time,
         )
     elif om_cur is not None and om_cur.temperature is not None:
-        fallback_metrics.append("temperature")
-        logger.error("Observed temperature unavailable from CWOP/SNOTEL; falling back to modeled Open-Meteo")
+        is_fb = cwop_enabled or snotel_enabled
+        if is_fb:
+            fallback_metrics.append("temperature")
+            logger.error("Observed temperature unavailable from CWOP/SNOTEL; falling back to modeled Open-Meteo")
         temperature = ResolvedMetric(
             value=round_opt(om_cur.temperature.c, 1),
             source="open_meteo",
-            is_fallback=True,
+            is_fallback=is_fb,
             observed_at_utc=om_time,
         )
     else:
@@ -440,7 +444,7 @@ def _resolve_current_conditions(
         apparent_temperature = ResolvedMetric()
 
     # 3. Snow Depth: SNOTEL -> [Open-Meteo]
-    if snotel is not None and snotel.snwd is not None:
+    if snotel_enabled and snotel is not None and snotel.snwd is not None:
         snow_depth = ResolvedMetric(
             value=round_opt(snotel.snwd.m, 3),
             source="snotel",
@@ -448,12 +452,14 @@ def _resolve_current_conditions(
             observed_at_utc=snotel_time,
         )
     elif om_cur is not None and om_cur.snow_depth is not None:
-        fallback_metrics.append("snow_depth")
-        logger.error("Observed snow depth unavailable from SNOTEL; falling back to modeled Open-Meteo")
+        is_fb = snotel_enabled
+        if is_fb:
+            fallback_metrics.append("snow_depth")
+            logger.error("Observed snow depth unavailable from SNOTEL; falling back to modeled Open-Meteo")
         snow_depth = ResolvedMetric(
             value=round_opt(om_cur.snow_depth.m, 3),
             source="open_meteo",
-            is_fallback=True,
+            is_fallback=is_fb,
             observed_at_utc=om_time,
         )
     else:
@@ -461,7 +467,7 @@ def _resolve_current_conditions(
 
     # 4. Rain / Liquid Precip: CWOP (skipped in winter/snowpack) -> SNOTEL -> [Open-Meteo]
     has_snowpack = (
-        (snotel is not None and snotel.snwd is not None and snotel.snwd.m > 0.0)
+        (snotel_enabled and snotel is not None and snotel.snwd is not None and snotel.snwd.m > 0.0)
         or (om_cur is not None and om_cur.snow_depth is not None and om_cur.snow_depth.m > 0.0)
     )
     near_freezing = temperature.value is not None and temperature.value <= 2.0
@@ -474,7 +480,7 @@ def _resolve_current_conditions(
             is_fallback=False,
             observed_at_utc=cwop_time,
         )
-    elif snotel is not None and snotel.deltas.prec_24h is not None:
+    elif snotel_enabled and snotel is not None and snotel.deltas.prec_24h is not None:
         rain = ResolvedMetric(
             value=round_opt(snotel.deltas.prec_24h.mm, 1),
             source="snotel",
@@ -482,12 +488,14 @@ def _resolve_current_conditions(
             observed_at_utc=snotel_time,
         )
     elif om_cur is not None and om_cur.precipitation is not None:
-        fallback_metrics.append("rain")
-        logger.error("Observed precipitation unavailable from CWOP/SNOTEL; falling back to modeled Open-Meteo")
+        is_fb = snotel_enabled or (cwop_enabled and not winter_rain_override)
+        if is_fb:
+            fallback_metrics.append("rain")
+            logger.error("Observed precipitation unavailable from CWOP/SNOTEL; falling back to modeled Open-Meteo")
         rain = ResolvedMetric(
             value=round_opt(om_cur.precipitation.mm, 1),
             source="open_meteo",
-            is_fallback=True,
+            is_fallback=is_fb,
             observed_at_utc=om_time,
         )
     else:
@@ -505,22 +513,24 @@ def _resolve_current_conditions(
             observed_at_utc=cwop_time,
         )
     elif om_cur is not None and om_cur.wind_speed is not None:
-        fallback_metrics.append("wind")
-        logger.error("Observed wind unavailable from CWOP; falling back to modeled Open-Meteo")
+        is_fb = cwop_enabled
+        if is_fb:
+            fallback_metrics.append("wind")
+            logger.error("Observed wind unavailable from CWOP; falling back to modeled Open-Meteo")
         wind = ResolvedWind(
             speed=round_opt(om_cur.wind_speed.mps, 1),
             gusts=round_opt(om_cur.wind_gusts.mps, 1) if om_cur.wind_gusts is not None else None,
             direction=round_opt(om_cur.wind_direction, 0),
             direction_cardinal=degrees_to_cardinal(om_cur.wind_direction),
             source="open_meteo",
-            is_fallback=True,
+            is_fallback=is_fb,
             observed_at_utc=om_time,
         )
     else:
         wind = ResolvedWind()
 
     # 6. Yesterday Min/Max Temp: SNOTEL -> [Open-Meteo]
-    if snotel is not None and (snotel.tmin is not None or snotel.tmax is not None):
+    if snotel_enabled and snotel is not None and (snotel.tmin is not None or snotel.tmax is not None):
         yesterday_temp = ResolvedTempRange(
             min=round_opt(snotel.tmin.c, 1) if snotel.tmin is not None else None,
             max=round_opt(snotel.tmax.c, 1) if snotel.tmax is not None else None,
@@ -537,15 +547,17 @@ def _resolve_current_conditions(
         if om_yesterday is not None and (
             om_yesterday.temperature_min is not None or om_yesterday.temperature_max is not None
         ):
-            fallback_metrics.append("yesterday_temperature")
-            logger.error(
-                "Yesterday min/max temperature unavailable from SNOTEL; falling back to modeled Open-Meteo"
-            )
+            is_fb = snotel_enabled
+            if is_fb:
+                fallback_metrics.append("yesterday_temperature")
+                logger.error(
+                    "Yesterday min/max temperature unavailable from SNOTEL; falling back to modeled Open-Meteo"
+                )
             yesterday_temp = ResolvedTempRange(
                 min=round_opt(om_yesterday.temperature_min.c, 1) if om_yesterday.temperature_min is not None else None,
                 max=round_opt(om_yesterday.temperature_max.c, 1) if om_yesterday.temperature_max is not None else None,
                 source="open_meteo",
-                is_fallback=True,
+                is_fallback=is_fb,
                 observed_at_utc=to_utc_iso(om_yesterday.date),
             )
         else:
@@ -610,8 +622,10 @@ async def _fetch_open_meteo_bundle(
     *,
     client: OpenMeteoClient | None,
     timeout: float,
-) -> tuple[ForecastResponse | BaseException, AirQualityResponse | BaseException]:
-    async def _run(active_client: OpenMeteoClient) -> tuple[ForecastResponse | BaseException, AirQualityResponse | BaseException]:
+) -> tuple[ForecastResponse | BaseException, AirQualityResponse | BaseException | None]:
+    async def _run(
+        active_client: OpenMeteoClient,
+    ) -> tuple[ForecastResponse | BaseException, AirQualityResponse | BaseException | None]:
         forecast_task = asyncio.wait_for(
             active_client.get_forecast(
                 config.latitude,
@@ -623,6 +637,12 @@ async def _fetch_open_meteo_bundle(
             ),
             timeout=timeout,
         )
+        if not config.enable_air_quality:
+            try:
+                return await forecast_task, None
+            except BaseException as exc:
+                return exc, None
+
         aq_task = asyncio.wait_for(
             active_client.get_air_quality(
                 config.latitude,
@@ -698,6 +718,10 @@ async def _fetch_snotel_bundle(
     timeout: float,
 ) -> tuple[SnotelSummary | None, dict[str, SourceStatus], list[str]]:
     """Fetch cleaned live HOURLY SNOTEL alongside DAILY (DB or live) for TMIN/TMAX & historical stats."""
+    if not config.snotel_triplet:
+        return None, {}, []
+
+    station_triplet = config.snotel_triplet
     db_duration_enum = Duration.HOURLY if snotel_duration == "hourly" else Duration.DAILY
     fetched_at_utc = to_utc_iso(now_utc)
 
@@ -705,7 +729,7 @@ async def _fetch_snotel_bundle(
         return await asyncio.wait_for(
             summarize_snotel_live(
                 active_client,
-                config.snotel_triplet,
+                station_triplet,
                 duration=Duration.HOURLY,
                 lookback_days=3,
                 now_utc=now_utc,
@@ -721,7 +745,7 @@ async def _fetch_snotel_bundle(
                     await asyncio.wait_for(
                         update_history(
                             db_path=snotel_db,
-                            station_triplet=config.snotel_triplet,
+                            station_triplet=station_triplet,
                             duration=db_duration_enum,
                             awdb_client=active_client,
                         ),
@@ -732,13 +756,13 @@ async def _fetch_snotel_bundle(
                     logger.warning("%s", update_warning)
             store = SnotelSQLiteStore(snotel_db)
             await store.initialize()
-            summary = await store.get_summary(config.snotel_triplet, duration=db_duration_enum)
+            summary = await store.get_summary(station_triplet, duration=db_duration_enum)
             return summary, update_warning
 
         summary = await asyncio.wait_for(
             summarize_snotel_live(
                 active_client,
-                config.snotel_triplet,
+                station_triplet,
                 duration=Duration.DAILY,
                 lookback_days=5,
                 now_utc=now_utc,
@@ -829,8 +853,12 @@ async def _fetch_nws_and_cwop_bundle(
     now_utc: datetime,
     timeout: float,
 ) -> tuple[NWSFusionResult | BaseException | None, SurfaceObservation | BaseException | None]:
-    """Fetch NWS border-zone fusion and CWOP observation sharing one NWSClient."""
-    async def _run(active_client: NWSClient) -> tuple[NWSFusionResult | BaseException, SurfaceObservation | BaseException]:
+    """Fetch NWS border-zone fusion and optional CWOP observation sharing one NWSClient."""
+    cwop_station = config.effective_cwop_station_id
+
+    async def _run(
+        active_client: NWSClient,
+    ) -> tuple[NWSFusionResult | BaseException, SurfaceObservation | BaseException | None]:
         nws_task = asyncio.wait_for(
             fetch_nws_fusion(
                 active_client,
@@ -841,10 +869,16 @@ async def _fetch_nws_and_cwop_bundle(
             ),
             timeout=timeout,
         )
+        if not cwop_station:
+            try:
+                return await nws_task, None
+            except BaseException as exc:
+                return exc, None
+
         cwop_task = asyncio.wait_for(
             fetch_cwop_observation(
                 active_client,
-                config.madis_station_id,
+                cwop_station,
                 now=now_utc,
             ),
             timeout=timeout,
@@ -873,7 +907,35 @@ async def _fetch_astronomy_bundle(
     meteor_cache_path: str | Path | None,
     timeout: float,
 ) -> tuple[AstronomySnapshot | None, str | None]:
-    """Return (snapshot, swpc_fatal_error). Preserves local sun/moon & showers if SWPC fails."""
+    """Return (snapshot, swpc_fatal_error). Respects enable_astronomy/enable_aurora flags."""
+    if not config.enable_astronomy:
+        return None, None
+
+    if not config.enable_aurora:
+        try:
+            sun_moon = compute_sun_moon(
+                config.latitude,
+                config.longitude,
+                elevation=config.elevation,
+                tz_name=config.timezone,
+                now=now_utc,
+            )
+            showers = get_meteor_showers(
+                sun_moon.local_date,
+                darkness_window=sun_moon.darkness_window,
+            )
+            return (
+                AstronomySnapshot(
+                    fetched_at=now_utc,
+                    sun_moon=sun_moon,
+                    aurora=None,
+                    meteor_showers=showers,
+                ),
+                None,
+            )
+        except BaseException as exc:
+            return None, str(exc) or type(exc).__name__
+
     try:
         snapshot = await asyncio.wait_for(
             fetch_astronomy_snapshot(
@@ -997,11 +1059,13 @@ async def build_weather_snapshot(
             data_timestamp_utc=om_ts,
         )
 
-    if isinstance(om_aq_raw, BaseException):
+    if not cfg.enable_air_quality:
+        om_sub["air_quality"] = SourceStatus(status="disabled", fetched_at_utc=generated_at_utc)
+    elif isinstance(om_aq_raw, BaseException):
         msg = str(om_aq_raw) or type(om_aq_raw).__name__
         om_errors.append(f"air_quality: {msg}")
         om_sub["air_quality"] = SourceStatus(status="offline", fetched_at_utc=generated_at_utc, error=msg)
-    else:
+    elif om_aq_raw is not None:
         om_aq = om_aq_raw
         aq_ts = to_utc_iso(om_aq.current.time) if om_aq.current is not None else None
         om_sub["air_quality"] = SourceStatus(
@@ -1099,8 +1163,14 @@ async def build_weather_snapshot(
         else:
             source_status["nws"] = nws_raw.status
 
+    cwop_enabled = cfg.effective_cwop_station_id is not None
     cwop_obs: SurfaceObservation | None = None
-    if cwop_raw is None:
+    if not cwop_enabled:
+        source_status["cwop"] = SourceStatus(
+            status="disabled",
+            fetched_at_utc=generated_at_utc,
+        )
+    elif cwop_raw is None:
         source_status["cwop"] = SourceStatus(
             status="disabled",
             fetched_at_utc=generated_at_utc,
@@ -1126,9 +1196,15 @@ async def build_weather_snapshot(
         )
 
     # --- SNOTEL ---
+    snotel_enabled = cfg.snotel_triplet is not None
     snotel_summary, snotel_sub, snotel_errors = snotel_result
     snowpack_section: SnowpackSection | None = None
-    if snotel_summary is not None and snotel_summary.observed_at is not None:
+    if not snotel_enabled:
+        source_status["snotel"] = SourceStatus(
+            status="disabled",
+            fetched_at_utc=generated_at_utc,
+        )
+    elif snotel_summary is not None and snotel_summary.observed_at is not None:
         snowpack_section = _convert_snowpack(snotel_summary)
         source_status["snotel"] = SourceStatus(
             status="degraded" if snotel_errors else "ok",
@@ -1161,7 +1237,12 @@ async def build_weather_snapshot(
     astro_snapshot, astro_swpc_error = astro_result
     aurora_section: AuroraSection | None = None
     astronomy_section: AstronomySection | None = None
-    if astro_snapshot is None:
+    if not cfg.enable_astronomy:
+        source_status["astronomy"] = SourceStatus(
+            status="disabled",
+            fetched_at_utc=generated_at_utc,
+        )
+    elif astro_snapshot is None:
         msg = astro_swpc_error or "Astronomy collection failed"
         if previous_snapshot is not None and (
             previous_snapshot.astronomy is not None or previous_snapshot.aurora is not None
@@ -1185,7 +1266,9 @@ async def build_weather_snapshot(
         aurora_section, astronomy_section = _convert_astronomy(astro_snapshot)
         astro_sub: dict[str, SourceStatus] = {}
         astro_errors: list[str] = []
-        if astro_swpc_error is not None:
+        if not cfg.enable_aurora:
+            astro_sub["aurora"] = SourceStatus(status="disabled", fetched_at_utc=generated_at_utc)
+        elif astro_swpc_error is not None:
             astro_errors.append(f"swpc: {astro_swpc_error}")
             if previous_snapshot is not None and previous_snapshot.aurora is not None:
                 aurora_section = previous_snapshot.aurora
@@ -1228,6 +1311,8 @@ async def build_weather_snapshot(
         snotel=snotel_summary,
         open_meteo=om_forecast,
         yesterday_local=yesterday_local,
+        cwop_enabled=cwop_enabled,
+        snotel_enabled=snotel_enabled,
     )
     if (
         current_conditions.temperature.value is None

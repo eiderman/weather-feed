@@ -1394,8 +1394,16 @@
       "description": "Target site coordinates, elevation (m), and configured upstream station/zone IDs.",
       "properties": {
         "cwop_station_id": {
-          "title": "Cwop Station Id",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwop Station Id"
         },
         "elevation": {
           "title": "Elevation",
@@ -1410,8 +1418,16 @@
           "type": "number"
         },
         "madis_station_id": {
-          "title": "Madis Station Id",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Madis Station Id"
         },
         "name": {
           "title": "Name",
@@ -1432,8 +1448,16 @@
           "type": "array"
         },
         "snotel_triplet": {
-          "title": "Snotel Triplet",
-          "type": "string"
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snotel Triplet"
         },
         "timezone": {
           "title": "Timezone",
@@ -1445,10 +1469,7 @@
         "latitude",
         "longitude",
         "elevation",
-        "timezone",
-        "snotel_triplet",
-        "cwop_station_id",
-        "madis_station_id"
+        "timezone"
       ],
       "title": "LocationInfo",
       "type": "object"

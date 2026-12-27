@@ -599,6 +599,82 @@ def test_snotel_hourly_failure_degrades_cleanly_to_daily() -> None:
     assert snap.snowpack.snotel_current.duration == "daily"
 
 
+def test_minimal_location_config_with_optional_sources_disabled() -> None:
+    # Minimal config for a different location: Open-Meteo + 1 NWS zone only; all other sources optional/disabled.
+    seattle_cfg = SiteConfig(
+        site_name="Seattle Test",
+        latitude=47.6062,
+        longitude=-122.3321,
+        elevation_m=56,
+        timezone="America/Los_Angeles",
+        nws_alert_zones=("WAZ558",),
+        nws_snow_zones=(),
+        snotel_triplet=None,
+        cwop_station_id=None,
+        madis_station_id=None,
+        enable_air_quality=False,
+        enable_astronomy=False,
+        enable_aurora=False,
+    )
+
+    def nws_single_zone(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/alerts/active" and request.url.params.get("zone") == "WAZ558":
+            return httpx.Response(200, json={"features": []})
+        raise AssertionError(f"Unexpected NWS request: {request.url}")
+
+    def forbidden_handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Disabled source should not be called: {request.url}")
+
+    async def _run() -> WeatherSnapshot:
+        async with (
+            httpx.AsyncClient(transport=_mock_open_meteo_handler(snow_depth_m=0.0, temp_c=10.0)) as om_http,
+            httpx.AsyncClient(
+                base_url="https://api.weather.gov",
+                transport=httpx.MockTransport(nws_single_zone),
+            ) as nws_http,
+            httpx.AsyncClient(transport=httpx.MockTransport(forbidden_handler)) as snotel_http,
+            httpx.AsyncClient(transport=httpx.MockTransport(forbidden_handler)) as swpc_http,
+        ):
+            return await build_weather_snapshot(
+                seattle_cfg,
+                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
+                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
+                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                now=FIXED_NOW,
+            )
+
+    snap = asyncio.run(_run())
+    assert snap.location.name == "Seattle Test"
+    assert snap.location.snotel_triplet is None
+    assert snap.location.cwop_station_id is None
+    assert snap.source_status["snotel"].status == "disabled"
+    assert snap.source_status["cwop"].status == "disabled"
+    assert snap.source_status["astronomy"].status == "disabled"
+    assert snap.source_status["open_meteo"].status == "ok"
+    assert snap.source_status["open_meteo"].sub_sources["air_quality"].status == "disabled"
+    assert snap.source_status["nws"].status == "ok"
+    assert snap.snowpack is None
+    assert snap.air_quality is None
+    assert snap.aurora is None
+    assert snap.astronomy is None
+    # Open-Meteo is primary (not a fallback) when no higher-priority sensors are configured
+    assert snap.current.temperature.source == "open_meteo"
+    assert snap.current.temperature.is_fallback is False
+    assert snap.current.wind.source == "open_meteo"
+    assert snap.current.wind.is_fallback is False
+
+
+def test_site_config_requires_at_least_one_nws_zone_and_loads_blewett_file() -> None:
+    blewett = SiteConfig.load(REPO_ROOT / "sites" / "old_blewett_pass.json")
+    assert blewett.site_name == "Old Blewett Pass"
+    assert blewett.nws_alert_zones == ("WAZ523", "WAZ048")
+    assert blewett.snotel_triplet == "352:WA:SNTL"
+
+    with pytest.raises(ValueError, match="at least one NWS zone"):
+        SiteConfig(nws_alert_zones=(), nws_snow_zones=())
+
+
 def test_checked_in_json_schema_matches_model() -> None:
     assert SCHEMA_PATH.exists(), f"Missing checked-in schema: {SCHEMA_PATH}"
     checked_in = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
