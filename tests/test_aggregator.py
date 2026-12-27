@@ -238,9 +238,15 @@ def _mock_nws_handler(*, cwop_active: bool = False, cwop_temp_c: float = 15.0) -
     return httpx.MockTransport(handler)
 
 
-def _mock_snotel_handler(*, fail: bool = False, snwd_in: float = 20.0, tobs_f: float = 28.4) -> httpx.MockTransport:
-    # Columns follow sorted DEFAULT_SUMMARY_ELEMENTS: PREC, SNWD, TMAX, TMIN, TOBS, WTEQ (value, qcFlag, qaFlag each)
-    csv_body = "\n".join(
+def _mock_snotel_handler(
+    *,
+    fail: bool = False,
+    fail_hourly: bool = False,
+    snwd_in: float = 20.0,
+    tobs_f: float = 28.4,
+) -> httpx.MockTransport:
+    # Daily columns follow sorted DEFAULT_SUMMARY_ELEMENTS: PREC, SNWD, TMAX, TMIN, TOBS, WTEQ
+    daily_csv = "\n".join(
         [
             "# Comment line",
             (
@@ -256,11 +262,34 @@ def _mock_snotel_handler(*, fail: bool = False, snwd_in: float = 20.0, tobs_f: f
             f"2026-12-27,10.4,V,A,{snwd_in},V,A,32.0,V,A,23.0,V,A,{tobs_f},V,A,5.5,V,A",
         ]
     )
+    # Hourly columns follow sorted DEFAULT_HOURLY_SUMMARY_ELEMENTS: PREC, SNWD, TOBS, WTEQ
+    # Include a single-hour ultrasonic spike (+18 in) at 09:00 PST that must be rejected.
+    hourly_csv = "\n".join(
+        [
+            "# Comment line",
+            (
+                "Date,"
+                "PREC::value,PREC::qcFlag,PREC::qaFlag,"
+                "SNWD::value,SNWD::qcFlag,SNWD::qaFlag,"
+                "TOBS::value,TOBS::qcFlag,TOBS::qaFlag,"
+                "WTEQ::value,WTEQ::qcFlag,WTEQ::qaFlag"
+            ),
+            f"2026-12-26 10:00,10.0,V,A,{max(0.0, snwd_in - 2.0)},V,A,26.6,V,A,5.0,V,A",
+            f"2026-12-27 07:00,10.3,V,A,{snwd_in},V,A,{tobs_f - 1.0},V,A,5.5,V,A",
+            f"2026-12-27 08:00,10.4,V,A,{snwd_in},V,A,{tobs_f},V,A,5.5,V,A",
+            f"2026-12-27 09:00,10.4,V,A,{snwd_in + 18.0},V,A,{tobs_f},V,A,5.5,V,A",
+            f"2026-12-27 10:00,10.4,V,A,{snwd_in},V,A,{tobs_f},V,A,5.5,V,A",
+        ]
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         if fail:
             return httpx.Response(503, text="NRCS unavailable")
-        return httpx.Response(200, text=csv_body)
+        if "/hourly/" in request.url.path:
+            if fail_hourly:
+                return httpx.Response(503, text="NRCS hourly unavailable")
+            return httpx.Response(200, text=hourly_csv)
+        return httpx.Response(200, text=daily_csv)
 
     return httpx.MockTransport(handler)
 
@@ -353,10 +382,15 @@ def test_full_mocked_aggregation_and_byte_stability(caplog: pytest.LogCaptureFix
     assert snap1.current.temperature.value == -2.0
     assert snap1.current.temperature.is_fallback is False
 
-    # Snow depth: SNOTEL (20 in = 0.508 m)
+    # Snow depth: cleaned hourly SNOTEL (20 in = 0.508 m; +18 in spike rejected, 10:00 PST = 18:00Z)
     assert snap1.current.snow_depth.source == "snotel"
     assert snap1.current.snow_depth.value == 0.508
+    assert snap1.current.snow_depth.observed_at_utc == "2026-12-27T18:00:00Z"
     assert snap1.current.snow_depth.is_fallback is False
+    assert snap1.snowpack is not None and snap1.snowpack.snotel_current is not None
+    assert snap1.snowpack.snotel_current.duration == "hourly"
+    assert snap1.source_status["snotel"].sub_sources["hourly"].status == "ok"
+    assert snap1.source_status["snotel"].sub_sources["daily"].status == "ok"
 
     # Rain: winter snowpack override active -> SNOTEL 24h delta (0.4 in = 10.2 mm)
     assert snap1.current.winter_rain_override_active is True
@@ -536,6 +570,33 @@ def test_sqlite_historical_comparison_integration(tmp_path: Path) -> None:
     assert snap.snowpack.historical_comparison.snow_depth is not None
     assert snap.snowpack.historical_comparison.snow_depth.sample_years == 3
     assert snap.snowpack.historical_comparison.snow_depth.percent_of_median == 100.0
+
+
+def test_snotel_hourly_failure_degrades_cleanly_to_daily() -> None:
+    async def _run() -> WeatherSnapshot:
+        async with (
+            httpx.AsyncClient(transport=_mock_open_meteo_handler()) as om_http,
+            httpx.AsyncClient(base_url="https://api.weather.gov", transport=_mock_nws_handler()) as nws_http,
+            httpx.AsyncClient(transport=_mock_snotel_handler(fail_hourly=True)) as snotel_http,
+            httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
+        ):
+            return await build_weather_snapshot(
+                SiteConfig(),
+                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
+                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
+                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                now=FIXED_NOW,
+            )
+
+    snap = asyncio.run(_run())
+    assert snap.source_status["snotel"].status == "degraded"
+    assert snap.source_status["snotel"].sub_sources["hourly"].status == "offline"
+    assert snap.source_status["snotel"].sub_sources["daily"].status == "ok"
+    assert snap.current.snow_depth.source == "snotel"
+    assert snap.current.snow_depth.value == 0.508
+    assert snap.snowpack is not None and snap.snowpack.snotel_current is not None
+    assert snap.snowpack.snotel_current.duration == "daily"
 
 
 def test_checked_in_json_schema_matches_model() -> None:

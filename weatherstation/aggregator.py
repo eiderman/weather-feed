@@ -19,7 +19,7 @@ from astronomy import (
 )
 from open_meteo import AirQualityResponse, ForecastResponse, OpenMeteoClient
 from snotel import AWDBClient, Duration, SnotelSQLiteStore, SnotelSummary, summarize_snotel_live, update_history
-from snotel.sync import HistoricalComparison, HistoricalMetricStats
+from snotel.sync import HistoricalComparison, HistoricalMetricStats, SnotelDeltas
 from weatherstation_nws import NWSClient
 from weatherstation_units import CANONICAL_METRIC_UNITS, degrees_to_cardinal
 
@@ -641,6 +641,51 @@ async def _fetch_open_meteo_bundle(
         return await _run(owned)
 
 
+def _merge_snotel_summaries(
+    *,
+    hourly: SnotelSummary | None,
+    daily: SnotelSummary | None,
+) -> SnotelSummary | None:
+    """Prefer cleaned live HOURLY for current readings/deltas; DAILY for TMAX/TMIN & history."""
+    hourly_valid = hourly is not None and hourly.observed_at is not None
+    daily_valid = daily is not None and daily.observed_at is not None
+
+    if not hourly_valid and not daily_valid:
+        return None
+    if hourly_valid and not daily_valid:
+        return hourly
+    if daily_valid and not hourly_valid:
+        return daily
+
+    assert hourly is not None and daily is not None
+    return SnotelSummary(
+        station_triplet=hourly.station_triplet,
+        duration=Duration.HOURLY,
+        observed_at=hourly.observed_at,
+        snwd=hourly.snwd if hourly.snwd is not None else daily.snwd,
+        wteq=hourly.wteq if hourly.wteq is not None else daily.wteq,
+        tobs=hourly.tobs if hourly.tobs is not None else daily.tobs,
+        tmax=daily.tmax if daily.tmax is not None else hourly.tmax,
+        tmin=daily.tmin if daily.tmin is not None else hourly.tmin,
+        prec=hourly.prec if hourly.prec is not None else daily.prec,
+        water_year_precip=(
+            hourly.water_year_precip if hourly.water_year_precip is not None else daily.water_year_precip
+        ),
+        deltas=SnotelDeltas(
+            snwd_24h=hourly.deltas.snwd_24h if hourly.deltas.snwd_24h is not None else daily.deltas.snwd_24h,
+            snwd_48h=hourly.deltas.snwd_48h if hourly.deltas.snwd_48h is not None else daily.deltas.snwd_48h,
+            snwd_72h=hourly.deltas.snwd_72h if hourly.deltas.snwd_72h is not None else daily.deltas.snwd_72h,
+            wteq_24h=hourly.deltas.wteq_24h if hourly.deltas.wteq_24h is not None else daily.deltas.wteq_24h,
+            wteq_48h=hourly.deltas.wteq_48h if hourly.deltas.wteq_48h is not None else daily.deltas.wteq_48h,
+            wteq_72h=hourly.deltas.wteq_72h if hourly.deltas.wteq_72h is not None else daily.deltas.wteq_72h,
+            prec_24h=hourly.deltas.prec_24h if hourly.deltas.prec_24h is not None else daily.deltas.prec_24h,
+            prec_48h=hourly.deltas.prec_48h if hourly.deltas.prec_48h is not None else daily.deltas.prec_48h,
+            prec_72h=hourly.deltas.prec_72h if hourly.deltas.prec_72h is not None else daily.deltas.prec_72h,
+        ),
+        historical_comparison=daily.historical_comparison or hourly.historical_comparison,
+    )
+
+
 async def _fetch_snotel_bundle(
     config: SiteConfig,
     *,
@@ -651,11 +696,24 @@ async def _fetch_snotel_bundle(
     snotel_update_db: bool,
     now_utc: datetime,
     timeout: float,
-) -> tuple[SnotelSummary | None, str | None, str | None]:
-    """Return (summary, update_warning, fatal_error)."""
-    duration_enum = Duration.HOURLY if snotel_duration == "hourly" else Duration.DAILY
+) -> tuple[SnotelSummary | None, dict[str, SourceStatus], list[str]]:
+    """Fetch cleaned live HOURLY SNOTEL alongside DAILY (DB or live) for TMIN/TMAX & historical stats."""
+    db_duration_enum = Duration.HOURLY if snotel_duration == "hourly" else Duration.DAILY
+    fetched_at_utc = to_utc_iso(now_utc)
 
-    async def _run(active_client: AWDBClient) -> tuple[SnotelSummary | None, str | None, str | None]:
+    async def _fetch_live_hourly(active_client: AWDBClient) -> SnotelSummary:
+        return await asyncio.wait_for(
+            summarize_snotel_live(
+                active_client,
+                config.snotel_triplet,
+                duration=Duration.HOURLY,
+                lookback_days=4,
+                now_utc=now_utc,
+            ),
+            timeout=timeout,
+        )
+
+    async def _fetch_daily_or_db(active_client: AWDBClient) -> tuple[SnotelSummary | None, str | None]:
         if snotel_db is not None:
             update_warning: str | None = None
             if snotel_update_db:
@@ -664,7 +722,7 @@ async def _fetch_snotel_bundle(
                         update_history(
                             db_path=snotel_db,
                             station_triplet=config.snotel_triplet,
-                            duration=duration_enum,
+                            duration=db_duration_enum,
                             awdb_client=active_client,
                         ),
                         timeout=timeout,
@@ -672,27 +730,90 @@ async def _fetch_snotel_bundle(
                 except BaseException as exc:
                     update_warning = f"SNOTEL DB update failed (using cached SQLite): {exc}"
                     logger.warning("%s", update_warning)
-            try:
-                store = SnotelSQLiteStore(snotel_db)
-                await store.initialize()
-                summary = await store.get_summary(config.snotel_triplet, duration=duration_enum)
-                return summary, update_warning, None
-            except BaseException as exc:
-                return None, update_warning, str(exc)
+            store = SnotelSQLiteStore(snotel_db)
+            await store.initialize()
+            summary = await store.get_summary(config.snotel_triplet, duration=db_duration_enum)
+            return summary, update_warning
 
-        try:
-            summary = await asyncio.wait_for(
-                summarize_snotel_live(
-                    active_client,
-                    config.snotel_triplet,
-                    duration=duration_enum,
-                    now_utc=now_utc,
-                ),
-                timeout=timeout,
+        summary = await asyncio.wait_for(
+            summarize_snotel_live(
+                active_client,
+                config.snotel_triplet,
+                duration=Duration.DAILY,
+                lookback_days=5,
+                now_utc=now_utc,
+            ),
+            timeout=timeout,
+        )
+        return summary, None
+
+    async def _run(active_client: AWDBClient) -> tuple[SnotelSummary | None, dict[str, SourceStatus], list[str]]:
+        hourly_res, daily_res = await asyncio.gather(
+            _fetch_live_hourly(active_client),
+            _fetch_daily_or_db(active_client),
+            return_exceptions=True,
+        )
+
+        sub_sources: dict[str, SourceStatus] = {}
+        errors: list[str] = []
+
+        hourly_summary: SnotelSummary | None = None
+        if isinstance(hourly_res, BaseException):
+            msg = str(hourly_res) or type(hourly_res).__name__
+            errors.append(f"hourly: {msg}")
+            sub_sources["hourly"] = SourceStatus(
+                status="offline",
+                fetched_at_utc=fetched_at_utc,
+                error=msg,
             )
-            return summary, None, None
-        except BaseException as exc:
-            return None, None, str(exc)
+        elif hourly_res.observed_at is None:
+            msg = "No valid hourly SNOTEL observations returned"
+            errors.append(f"hourly: {msg}")
+            sub_sources["hourly"] = SourceStatus(
+                status="offline",
+                fetched_at_utc=fetched_at_utc,
+                error=msg,
+            )
+        else:
+            hourly_summary = hourly_res
+            sub_sources["hourly"] = SourceStatus(
+                status="ok",
+                fetched_at_utc=fetched_at_utc,
+                data_timestamp_utc=to_utc_iso(hourly_res.observed_at),
+            )
+
+        daily_summary: SnotelSummary | None = None
+        if isinstance(daily_res, BaseException):
+            msg = str(daily_res) or type(daily_res).__name__
+            errors.append(f"daily: {msg}")
+            sub_sources["daily"] = SourceStatus(
+                status="offline",
+                fetched_at_utc=fetched_at_utc,
+                error=msg,
+            )
+        else:
+            d_sum, d_warn = daily_res
+            if d_sum is not None and d_sum.observed_at is not None:
+                daily_summary = d_sum
+                if d_warn:
+                    errors.append(f"daily: {d_warn}")
+                sub_sources["daily"] = SourceStatus(
+                    status="degraded" if d_warn else "ok",
+                    fetched_at_utc=fetched_at_utc,
+                    data_timestamp_utc=to_utc_iso(d_sum.observed_at),
+                    error=d_warn,
+                )
+            else:
+                msg = d_warn or "No valid daily SNOTEL observations returned"
+                errors.append(f"daily: {msg}")
+                sub_sources["daily"] = SourceStatus(
+                    status="offline",
+                    fetched_at_utc=fetched_at_utc,
+                    error=msg,
+                )
+
+        merged = _merge_snotel_summaries(hourly=hourly_summary, daily=daily_summary)
+        return merged, dict(sorted(sub_sources.items())), errors
 
     if awdb_client is not None:
         return await _run(awdb_client)
@@ -1005,18 +1126,19 @@ async def build_weather_snapshot(
         )
 
     # --- SNOTEL ---
-    snotel_summary, snotel_warning, snotel_fatal = snotel_result
+    snotel_summary, snotel_sub, snotel_errors = snotel_result
     snowpack_section: SnowpackSection | None = None
     if snotel_summary is not None and snotel_summary.observed_at is not None:
         snowpack_section = _convert_snowpack(snotel_summary)
         source_status["snotel"] = SourceStatus(
-            status="degraded" if snotel_warning else "ok",
+            status="degraded" if snotel_errors else "ok",
             fetched_at_utc=generated_at_utc,
             data_timestamp_utc=to_utc_iso(snotel_summary.observed_at),
-            error=snotel_warning,
+            error="; ".join(snotel_errors) if snotel_errors else None,
+            sub_sources=snotel_sub,
         )
     else:
-        snotel_err = snotel_fatal or snotel_warning or "No valid SNOTEL observations returned"
+        snotel_err = "; ".join(snotel_errors) if snotel_errors else "No valid SNOTEL observations returned"
         if previous_snapshot is not None and previous_snapshot.snowpack is not None:
             snowpack_section = previous_snapshot.snowpack
             prev_snotel = previous_snapshot.source_status.get("snotel")
@@ -1025,12 +1147,14 @@ async def build_weather_snapshot(
                 fetched_at_utc=generated_at_utc,
                 data_timestamp_utc=prev_snotel.data_timestamp_utc if prev_snotel else None,
                 error=snotel_err,
+                sub_sources=snotel_sub,
             )
         else:
             source_status["snotel"] = SourceStatus(
                 status="offline",
                 fetched_at_utc=generated_at_utc,
                 error=snotel_err,
+                sub_sources=snotel_sub,
             )
 
     # --- Astronomy & Aurora ---

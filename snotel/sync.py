@@ -29,6 +29,7 @@ from .client import (
 )
 
 DEFAULT_SUMMARY_ELEMENTS: tuple[str, ...] = ("SNWD", "WTEQ", "TOBS", "TMAX", "TMIN", "PREC")
+DEFAULT_HOURLY_SUMMARY_ELEMENTS: tuple[str, ...] = ("SNWD", "WTEQ", "TOBS", "PREC")
 REJECTED_QC_FLAGS: frozenset[str] = frozenset({"S", "R"})
 
 ELEMENT_COLUMN_MAP: dict[str, str] = {
@@ -1198,6 +1199,42 @@ def _is_valid_value(column: str, value: float | None, qc_flag: str | None = None
     return bounds is None or (bounds[0] <= numeric <= bounds[1])
 
 
+def clean_hourly_series(
+    series: list[tuple[datetime, float]],
+    *,
+    max_step_diff: float,
+    mad_scale: float = 6.0,
+    neighbor_span: int = 3,
+    smooth_window: int = 0,
+) -> list[tuple[datetime, float]]:
+    """Reject ultrasonic/sensor spikes in an hourly series and optionally apply a trailing median."""
+    if len(series) < 3:
+        return list(series)
+
+    cleaned: list[tuple[datetime, float]] = []
+    n = len(series)
+    for idx, (dt_utc, val) in enumerate(series):
+        left = [series[j][1] for j in range(max(0, idx - neighbor_span), idx)]
+        right = [series[j][1] for j in range(idx + 1, min(n, idx + neighbor_span + 1))]
+        neighbors = left + right
+        if len(neighbors) >= 2:
+            local_med = float(median(neighbors))
+            local_mad = float(median([abs(x - local_med) for x in neighbors]))
+            threshold = max(max_step_diff, mad_scale * 1.4826 * local_mad)
+            if abs(val - local_med) > threshold:
+                continue
+        cleaned.append((dt_utc, val))
+
+    if smooth_window > 1 and len(cleaned) >= 2:
+        smoothed: list[tuple[datetime, float]] = []
+        for idx, (dt_utc, _) in enumerate(cleaned):
+            window_vals = [cleaned[j][1] for j in range(max(0, idx - smooth_window + 1), idx + 1)]
+            smoothed.append((dt_utc, float(median(window_vals))))
+        return smoothed
+
+    return cleaned
+
+
 def _compute_delta(
     series: list[tuple[datetime, float]],
     *,
@@ -1335,6 +1372,17 @@ def _summarize_rows(
 
     for series in (snwd_series, wteq_series, tobs_series, tmax_series, tmin_series, prec_series, prcp_series):
         series.sort(key=lambda item: item[0])
+
+    if duration is Duration.HOURLY:
+        snwd_series = clean_hourly_series(snwd_series, max_step_diff=4.0, smooth_window=3)
+        wteq_series = clean_hourly_series(wteq_series, max_step_diff=2.0, smooth_window=0)
+        tobs_series = clean_hourly_series(tobs_series, max_step_diff=15.0, smooth_window=0)
+        cleaned_latest = [
+            s[-1][0]
+            for s in (snwd_series, wteq_series, tobs_series, tmax_series, tmin_series, prec_series, prcp_series)
+            if s
+        ]
+        latest_dt_utc = max(cleaned_latest) if cleaned_latest else None
 
     tolerance = timedelta(hours=12) if duration is Duration.DAILY else timedelta(hours=3)
     latest_snwd = snwd_series[-1] if snwd_series else None
@@ -1578,11 +1626,20 @@ async def summarize_snotel_live(
     *,
     duration: Duration | str = Duration.DAILY,
     lookback_days: int = 5,
-    elements: Sequence[str] = DEFAULT_SUMMARY_ELEMENTS,
+    elements: Sequence[str] | None = None,
     now_utc: datetime | None = None,
 ) -> SnotelSummary:
     """Build a stateless `SnotelSummary` (no historical comparison) from a live recent-window fetch."""
     duration_enum = _normalize_duration(duration)
+    selected_elements = (
+        list(elements)
+        if elements is not None
+        else list(
+            DEFAULT_HOURLY_SUMMARY_ELEMENTS
+            if duration_enum is Duration.HOURLY
+            else DEFAULT_SUMMARY_ELEMENTS
+        )
+    )
     reference_utc = now_utc or datetime.now(timezone.utc)
     if reference_utc.tzinfo is None:
         reference_utc = reference_utc.replace(tzinfo=timezone.utc)
@@ -1591,7 +1648,7 @@ async def summarize_snotel_live(
 
     observations = await awdb_client.get_data_for_elements(
         station_triplet,
-        elements=list(elements),
+        elements=selected_elements,
         begin_date=begin_pst_date.isoformat(),
         end_date=end_pst_date.isoformat(),
         duration=duration_enum,
