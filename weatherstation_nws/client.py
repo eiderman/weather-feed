@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -17,6 +18,7 @@ from .models import (
     ProductSummary,
     ProductText,
     Station,
+    StationObservation,
     Zone,
 )
 
@@ -378,8 +380,39 @@ class NWSClient:
         payload = await self._request_json("GET", f"/stations/{station_id}")
         return Station.from_api(payload)
 
-    async def get_latest_station_observation(self, station_id: str) -> dict[str, Any]:
-        return await self._request_json("GET", f"/stations/{station_id}/observations/latest")
+    @staticmethod
+    def _format_utc_param(value: datetime | str | None) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value
+        dt = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+        return dt.isoformat().replace("+00:00", "Z")
+
+    async def get_latest_station_observation(self, station_id: str) -> StationObservation:
+        payload = await self._request_json("GET", f"/stations/{station_id}/observations/latest")
+        return StationObservation.from_api(payload)
+
+    async def get_station_observations(
+        self,
+        station_id: str,
+        *,
+        start: datetime | str | None = None,
+        end: datetime | str | None = None,
+        limit: int | None = None,
+    ) -> list[StationObservation]:
+        params = self._params(
+            start=self._format_utc_param(start),
+            end=self._format_utc_param(end),
+            limit=limit,
+        )
+        payload = await self._request_json(
+            "GET",
+            f"/stations/{station_id}/observations",
+            params=params or None,
+        )
+        features = payload.get("features") or []
+        return [StationObservation.from_api(item) for item in features]
 
     async def get_products(
         self,

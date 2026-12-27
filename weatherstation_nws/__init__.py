@@ -10,6 +10,7 @@ from .models import (
     ProductSummary,
     ProductText,
     Station,
+    StationObservation,
     Zone,
 )
 
@@ -23,5 +24,6 @@ __all__ = [
     "ProductSummary",
     "ProductText",
     "Station",
+    "StationObservation",
     "Zone",
 ]
