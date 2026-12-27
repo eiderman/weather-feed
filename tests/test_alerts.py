@@ -727,3 +727,95 @@ def test_deterministic_sorting_and_snapshot_helper() -> None:
         now_utc=NIGHT_NOW,
     )
     assert alerts == direct
+
+
+def test_two_night_alert_lookahead_uses_cloud_cover() -> None:
+    night1 = DarknessWindowItem(start_utc="2026-12-28T02:00:00Z", end_utc="2026-12-28T13:00:00Z", kind="astronomical")
+    night2 = DarknessWindowItem(start_utc="2026-12-29T02:00:00Z", end_utc="2026-12-29T13:00:00Z", kind="astronomical")
+    night3 = DarknessWindowItem(start_utc="2026-12-30T02:00:00Z", end_utc="2026-12-30T13:00:00Z", kind="astronomical")
+
+    astronomy = AstronomySection(
+        sun_moon=SunMoonItem(
+            local_date="2026-12-27",
+            timezone_name="America/Los_Angeles",
+            darkness_window=night1,
+            moon_phase_days=4.5,
+            moon_phase_name="Waxing Crescent",
+            moon_illumination_pct=15.0,
+        ),
+        upcoming_darkness_windows=[night1, night2, night3],
+        meteor_showers=[
+            _make_shower(
+                code="GEM",
+                name="Geminids",
+                zhr=120,
+                days_to_peak=1,
+                peak_utc="2026-12-29T06:00:00Z",
+                peak_overlaps_darkness=False,
+            )
+        ],
+    )
+    # Night 1 is overcast (90%), Night 2 is clear (15%), Night 3 is beyond 2-night alert horizon.
+    forecast = ForecastSection(
+        open_meteo_hourly=[
+            HourlyForecastItem(time_utc="2026-12-28T05:00:00Z", cloud_cover=90.0),
+            HourlyForecastItem(time_utc="2026-12-29T05:00:00Z", cloud_cover=15.0),
+            HourlyForecastItem(time_utc="2026-12-30T05:00:00Z", cloud_cover=5.0),
+        ]
+    )
+    aurora = _make_aurora(
+        kp_forecast=[
+            KpForecastItem(time_utc="2026-12-28T06:00:00Z", kp=6.0, status="predicted"),
+            KpForecastItem(time_utc="2026-12-29T06:00:00Z", kp=6.33, status="predicted"),
+        ]
+    )
+
+    aurora_alert = evaluate_aurora_alert(
+        aurora=aurora,
+        astronomy=astronomy,
+        forecast=forecast,
+        current=CurrentConditions(),
+        now_utc=DAY_NOW,
+    )
+    assert aurora_alert is not None
+    assert aurora_alert.severity == "prime"
+    assert aurora_alert.valid_from_utc == night2.start_utc
+    assert aurora_alert.valid_until_utc == night2.end_utc
+
+    meteor_alerts = evaluate_meteor_shower_alerts(
+        astronomy=astronomy,
+        forecast=forecast,
+        current=CurrentConditions(),
+        now_utc=DAY_NOW,
+    )
+    assert len(meteor_alerts) == 1
+    assert meteor_alerts[0].id == "meteor-shower-gem"
+    assert meteor_alerts[0].severity == "prime"
+    assert meteor_alerts[0].valid_from_utc == night2.start_utc
+
+    # If Night 2 is also cloudy (80%), neither aurora nor meteor alert fires.
+    cloudy_forecast = ForecastSection(
+        open_meteo_hourly=[
+            HourlyForecastItem(time_utc="2026-12-28T05:00:00Z", cloud_cover=90.0),
+            HourlyForecastItem(time_utc="2026-12-29T05:00:00Z", cloud_cover=80.0),
+        ]
+    )
+    assert (
+        evaluate_aurora_alert(
+            aurora=aurora,
+            astronomy=astronomy,
+            forecast=cloudy_forecast,
+            current=CurrentConditions(),
+            now_utc=DAY_NOW,
+        )
+        is None
+    )
+    assert (
+        evaluate_meteor_shower_alerts(
+            astronomy=astronomy,
+            forecast=cloudy_forecast,
+            current=CurrentConditions(),
+            now_utc=DAY_NOW,
+        )
+        == []
+    )

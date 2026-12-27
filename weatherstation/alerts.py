@@ -46,6 +46,9 @@ _GEOMAGNETIC_ALERT_KEYWORDS: tuple[str, ...] = (
 class AlertThresholds:
     """Centralized thresholds for all synthetic alert rules (canonical metric units)."""
 
+    # Night-sky alert lookahead (matches 48h hourly Open-Meteo cloud cover window)
+    night_alert_max_nights: int = 2
+
     # 1. Aurora Viewing Opportunity
     aurora_kp_min: float = 5.0
     aurora_ovation_overhead_min: int = 15
@@ -144,25 +147,29 @@ def _nighttime_cloud_cover(
     return None
 
 
-def evaluate_aurora_alert(
+def _candidate_darkness_windows(
+    astronomy: AstronomySection,
     *,
-    aurora: AuroraSection | None,
-    astronomy: AstronomySection | None,
+    max_nights: int,
+) -> list[DarknessWindowItem]:
+    """Return up to max_nights darkness windows (tonight first, then tomorrow night)."""
+    if astronomy.upcoming_darkness_windows:
+        return list(astronomy.upcoming_darkness_windows[:max_nights])
+    if astronomy.sun_moon is not None and astronomy.sun_moon.darkness_window is not None:
+        return [astronomy.sun_moon.darkness_window]
+    return []
+
+
+def _evaluate_aurora_for_window(
+    *,
+    aurora: AuroraSection,
+    darkness: DarknessWindowItem,
+    moon_pct: float,
     forecast: ForecastSection,
     current: CurrentConditions,
     now_utc: datetime,
-    thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
+    thresholds: AlertThresholds,
 ) -> SyntheticAlert | None:
-    """Evaluate Aurora Viewing Opportunity rule."""
-    if (
-        aurora is None
-        or astronomy is None
-        or astronomy.sun_moon is None
-        or astronomy.sun_moon.darkness_window is None
-    ):
-        return None
-
-    darkness = astronomy.sun_moon.darkness_window
     dark_start = _parse_utc(darkness.start_utc)
     dark_end = _parse_utc(darkness.end_utc)
     if dark_start is None or dark_end is None or dark_end <= dark_start or dark_end <= now_utc:
@@ -216,7 +223,7 @@ def evaluate_aurora_alert(
                 if bz <= thresholds.aurora_prime_bz_max_nt:
                     strong_activity = True
 
-    # Forecasted Kp points (3-hour intervals) overlapping tonight's darkness window.
+    # Forecasted Kp points (3-hour intervals) overlapping this darkness window.
     forecast_dark_kps: list[float] = []
     for pt in aurora.kp_forecast:
         pt_start = _parse_utc(pt.time_utc)
@@ -233,7 +240,7 @@ def evaluate_aurora_alert(
         if max_fc_kp >= thresholds.aurora_prime_kp_min:
             strong_activity = True
 
-    # Active SWPC geomagnetic storm watches/warnings overlapping tonight's darkness window.
+    # Active SWPC geomagnetic storm watches/warnings overlapping this darkness window.
     matching_swpc_alerts: list[str] = []
     for swpc_alert in aurora.active_alerts:
         combined_text = f"{swpc_alert.headline} {swpc_alert.message}".upper()
@@ -268,7 +275,6 @@ def evaluate_aurora_alert(
     if night_cloud is None or night_cloud > thresholds.aurora_max_cloud_cover_pct:
         return None
 
-    moon_pct = astronomy.sun_moon.moon_illumination_pct
     is_prime = (
         strong_activity
         and night_cloud <= thresholds.aurora_prime_max_cloud_cover_pct
@@ -277,7 +283,7 @@ def evaluate_aurora_alert(
     severity: SyntheticAlertSeverity = "prime" if is_prime else "advisory"
     title = "Prime Aurora Viewing Opportunity" if is_prime else "Aurora Viewing Opportunity"
     summary = (
-        f"Geomagnetic activity ({', '.join(triggers)}) aligns with tonight's {darkness.kind} darkness "
+        f"Geomagnetic activity ({', '.join(triggers)}) aligns with {darkness.kind} darkness "
         f"under ~{night_cloud:.0f}% cloud cover and {moon_pct:.0f}% moon illumination."
     )
 
@@ -310,6 +316,59 @@ def evaluate_aurora_alert(
     )
 
 
+def evaluate_aurora_alert(
+    *,
+    aurora: AuroraSection | None,
+    astronomy: AstronomySection | None,
+    forecast: ForecastSection,
+    current: CurrentConditions,
+    now_utc: datetime,
+    thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
+) -> SyntheticAlert | None:
+    """Evaluate Aurora Viewing Opportunity rule across the next 2 nights (cloud-gated)."""
+    if aurora is None or astronomy is None or astronomy.sun_moon is None:
+        return None
+
+    windows = _candidate_darkness_windows(astronomy, max_nights=thresholds.night_alert_max_nights)
+    if not windows:
+        return None
+
+    moon_pct = astronomy.sun_moon.moon_illumination_pct
+    for darkness in windows:
+        alert = _evaluate_aurora_for_window(
+            aurora=aurora,
+            darkness=darkness,
+            moon_pct=moon_pct,
+            forecast=forecast,
+            current=current,
+            now_utc=now_utc,
+            thresholds=thresholds,
+        )
+        if alert is not None:
+            return alert
+    return None
+
+
+def _shower_overlaps_window(
+    peak_utc_str: str | None,
+    peak_duration_hours: float,
+    peak_overlaps_tonight: bool | None,
+    days_to_peak: int,
+    night_index: int,
+    dark_start: datetime,
+    dark_end: datetime,
+    fallback_window_days: int,
+) -> bool:
+    if peak_utc_str is not None:
+        if night_index == 0 and peak_overlaps_tonight is not None:
+            return peak_overlaps_tonight
+        peak_dt = _parse_utc(peak_utc_str)
+        if peak_dt is not None:
+            half = timedelta(hours=max(peak_duration_hours, 1.0) / 2.0)
+            return (peak_dt - half) <= dark_end and (peak_dt + half) >= dark_start
+    return abs(days_to_peak - night_index) <= fallback_window_days
+
+
 def evaluate_meteor_shower_alerts(
     *,
     astronomy: AstronomySection | None,
@@ -318,23 +377,27 @@ def evaluate_meteor_shower_alerts(
     now_utc: datetime,
     thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
 ) -> list[SyntheticAlert]:
-    """Evaluate Meteor Shower Viewing Opportunity rule for all active/peak showers."""
-    if (
-        astronomy is None
-        or astronomy.sun_moon is None
-        or astronomy.sun_moon.darkness_window is None
-        or not astronomy.meteor_showers
-    ):
+    """Evaluate Meteor Shower Viewing Opportunity rule across the next 2 nights (cloud-gated)."""
+    if astronomy is None or astronomy.sun_moon is None or not astronomy.meteor_showers:
         return []
 
-    darkness = astronomy.sun_moon.darkness_window
-    dark_start = _parse_utc(darkness.start_utc)
-    dark_end = _parse_utc(darkness.end_utc)
-    if dark_start is None or dark_end is None or dark_end <= dark_start or dark_end <= now_utc:
+    windows = _candidate_darkness_windows(astronomy, max_nights=thresholds.night_alert_max_nights)
+    if not windows:
         return []
 
-    night_cloud = _nighttime_cloud_cover(forecast.open_meteo_hourly, darkness, current, now_utc)
-    if night_cloud is None or night_cloud > thresholds.meteor_max_cloud_cover_pct:
+    # Pre-filter candidate darkness windows that are still active/upcoming with clear skies.
+    clear_windows: list[tuple[int, DarknessWindowItem, datetime, datetime, float]] = []
+    for night_idx, darkness in enumerate(windows):
+        dark_start = _parse_utc(darkness.start_utc)
+        dark_end = _parse_utc(darkness.end_utc)
+        if dark_start is None or dark_end is None or dark_end <= dark_start or dark_end <= now_utc:
+            continue
+        night_cloud = _nighttime_cloud_cover(forecast.open_meteo_hourly, darkness, current, now_utc)
+        if night_cloud is None or night_cloud > thresholds.meteor_max_cloud_cover_pct:
+            continue
+        clear_windows.append((night_idx, darkness, dark_start, dark_end, night_cloud))
+
+    if not clear_windows:
         return []
 
     tonight_moon_pct = astronomy.sun_moon.moon_illumination_pct
@@ -346,12 +409,25 @@ def evaluate_meteor_shower_alerts(
         if shower.zhr < thresholds.meteor_min_zhr:
             continue
 
-        if shower.peak_utc is not None and shower.peak_overlaps_darkness is not None:
-            if not shower.peak_overlaps_darkness:
-                continue
-        elif abs(shower.days_to_peak) > thresholds.meteor_fallback_peak_window_days:
+        matched: tuple[int, DarknessWindowItem, float] | None = None
+        for night_idx, darkness, dark_start, dark_end, night_cloud in clear_windows:
+            if _shower_overlaps_window(
+                shower.peak_utc,
+                shower.peak_duration_hours,
+                shower.peak_overlaps_darkness,
+                shower.days_to_peak,
+                night_idx,
+                dark_start,
+                dark_end,
+                thresholds.meteor_fallback_peak_window_days,
+            ):
+                matched = (night_idx, darkness, night_cloud)
+                break
+
+        if matched is None:
             continue
 
+        _night_idx, darkness, night_cloud = matched
         is_prime = (
             shower.zhr >= thresholds.meteor_prime_min_zhr
             and night_cloud <= thresholds.meteor_prime_max_cloud_cover_pct
@@ -364,7 +440,7 @@ def evaluate_meteor_shower_alerts(
             else f"{shower.name} Meteor Shower Viewing Opportunity"
         )
         summary = (
-            f"{shower.name} (ZHR ~{shower.zhr}) peak window aligns with tonight's {darkness.kind} darkness "
+            f"{shower.name} (ZHR ~{shower.zhr}) peak window aligns with {darkness.kind} darkness "
             f"under ~{night_cloud:.0f}% cloud cover and {tonight_moon_pct:.0f}% moon illumination."
         )
         metrics: dict[str, Any] = {
@@ -373,7 +449,7 @@ def evaluate_meteor_shower_alerts(
             "details_url": shower.details_url,
             "moon_illumination_pct": round_opt(tonight_moon_pct, 1),
             "night_cloud_cover_pct": night_cloud,
-            "peak_overlaps_darkness": shower.peak_overlaps_darkness,
+            "peak_overlaps_darkness": True,
             "zhr": shower.zhr,
         }
         if shower.peak_utc is not None:

@@ -327,6 +327,7 @@ class KpForecastItem(_SnapshotModel):
     kp: float
     status: KpStatus
     noaa_scale: str | None = None
+    in_darkness: bool | None = None
 
 
 class GeomagneticAlertItem(_SnapshotModel):
@@ -419,6 +420,8 @@ class MeteorShowerItem(_SnapshotModel):
     peak_utc: str | None = None
     peak_duration_hours: float = 24.0
     peak_overlaps_darkness: bool | None = None
+    peak_darkness_window: DarknessWindowItem | None = None
+    peak_occurs_in_darkness: bool | None = None
     zhr: int
     status: MeteorShowerStatus
     days_to_peak: int
@@ -432,6 +435,7 @@ class AstronomySection(_SnapshotModel):
     """Local sun/moon darkness windows and active/upcoming meteor showers."""
 
     sun_moon: SunMoonItem | None = None
+    upcoming_darkness_windows: list[DarknessWindowItem] = Field(default_factory=list)
     meteor_showers: list[MeteorShowerItem] = Field(default_factory=list)
 
 

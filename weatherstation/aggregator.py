@@ -12,7 +12,10 @@ from zoneinfo import ZoneInfo
 
 from astronomy import (
     AstronomySnapshot,
+    DarknessWindow,
     SWPCClient,
+    compute_darkness_window_for_date,
+    compute_darkness_windows,
     compute_sun_moon,
     fetch_astronomy_snapshot,
     get_meteor_showers,
@@ -283,9 +286,33 @@ def _convert_air_quality(
     )
 
 
+def _kp_point_in_darkness(
+    pt_time: datetime,
+    windows: tuple[DarknessWindow, ...],
+) -> bool | None:
+    if not windows:
+        return None
+    pt_end = pt_time + timedelta(hours=3)
+    return any(pt_time < win.end and pt_end > win.start for win in windows)
+
+
+def _convert_darkness_window(win: DarknessWindow | None) -> DarknessWindowItem | None:
+    if win is None:
+        return None
+    return DarknessWindowItem(
+        start_utc=to_utc_iso(win.start) or "",
+        end_utc=to_utc_iso(win.end) or "",
+        kind=win.kind,
+    )
+
+
 def _convert_astronomy(
     snapshot: AstronomySnapshot,
 ) -> tuple[AuroraSection | None, AstronomySection]:
+    darkness_windows = snapshot.upcoming_darkness_windows
+    if not darkness_windows and snapshot.sun_moon.darkness_window is not None:
+        darkness_windows = (snapshot.sun_moon.darkness_window,)
+
     aurora_section: AuroraSection | None = None
     if snapshot.aurora is not None:
         au = snapshot.aurora
@@ -303,6 +330,7 @@ def _convert_astronomy(
                     kp=round_opt(pt.kp, 2) or 0.0,
                     status=pt.status,
                     noaa_scale=pt.noaa_scale,
+                    in_darkness=_kp_point_in_darkness(pt.time, darkness_windows),
                 )
                 for pt in au.kp_forecast
             ],
@@ -382,6 +410,8 @@ def _convert_astronomy(
             peak_utc=to_utc_iso(s.peak_utc),
             peak_duration_hours=round_opt(s.peak_duration_hours, 1) or 24.0,
             peak_overlaps_darkness=s.peak_overlaps_darkness,
+            peak_darkness_window=_convert_darkness_window(s.peak_darkness_window),
+            peak_occurs_in_darkness=s.peak_occurs_in_darkness,
             zhr=s.zhr,
             status=s.status,
             days_to_peak=s.days_to_peak,
@@ -393,7 +423,15 @@ def _convert_astronomy(
         for s in snapshot.meteor_showers
     ]
 
-    return aurora_section, AstronomySection(sun_moon=sun_moon_item, meteor_showers=showers)
+    upcoming_darkness_items = [
+        item for win in darkness_windows if (item := _convert_darkness_window(win)) is not None
+    ]
+
+    return aurora_section, AstronomySection(
+        sun_moon=sun_moon_item,
+        upcoming_darkness_windows=upcoming_darkness_items,
+        meteor_showers=showers,
+    )
 
 
 def _resolve_current_conditions(
@@ -1026,28 +1064,44 @@ async def _fetch_astronomy_bundle(
         return None, None
 
     astro_elevation = config.elevation if config.elevation is not None else 0.0
-    if not config.enable_aurora:
-        try:
-            sun_moon = compute_sun_moon(
+    def _local_astronomy_only() -> AstronomySnapshot:
+        sun_moon = compute_sun_moon(
+            config.latitude,
+            config.longitude,
+            elevation=astro_elevation,
+            tz_name=config.timezone,
+            now=now_utc,
+        )
+        upcoming_darkness = compute_darkness_windows(
+            config.latitude,
+            config.longitude,
+            sun_moon.local_date,
+            days=4,
+            elevation=astro_elevation,
+            tz_name=config.timezone,
+        )
+        showers = get_meteor_showers(
+            sun_moon.local_date,
+            darkness_window=sun_moon.darkness_window,
+            darkness_window_for_date=lambda d: compute_darkness_window_for_date(
                 config.latitude,
                 config.longitude,
+                d,
                 elevation=astro_elevation,
                 tz_name=config.timezone,
-                now=now_utc,
-            )
-            showers = get_meteor_showers(
-                sun_moon.local_date,
-                darkness_window=sun_moon.darkness_window,
-            )
-            return (
-                AstronomySnapshot(
-                    fetched_at=now_utc,
-                    sun_moon=sun_moon,
-                    aurora=None,
-                    meteor_showers=showers,
-                ),
-                None,
-            )
+            ),
+        )
+        return AstronomySnapshot(
+            fetched_at=now_utc,
+            sun_moon=sun_moon,
+            aurora=None,
+            meteor_showers=showers,
+            upcoming_darkness_windows=upcoming_darkness,
+        )
+
+    if not config.enable_aurora:
+        try:
+            return _local_astronomy_only(), None
         except BaseException as exc:
             return None, str(exc) or type(exc).__name__
 
@@ -1070,26 +1124,7 @@ async def _fetch_astronomy_bundle(
     except BaseException as exc:
         err_msg = str(exc) or type(exc).__name__
         try:
-            sun_moon = compute_sun_moon(
-                config.latitude,
-                config.longitude,
-                elevation=astro_elevation,
-                tz_name=config.timezone,
-                now=now_utc,
-            )
-            showers = get_meteor_showers(
-                sun_moon.local_date,
-                darkness_window=sun_moon.darkness_window,
-            )
-            return (
-                AstronomySnapshot(
-                    fetched_at=now_utc,
-                    sun_moon=sun_moon,
-                    aurora=None,
-                    meteor_showers=showers,
-                ),
-                err_msg,
-            )
+            return _local_astronomy_only(), err_msg
         except BaseException:
             return None, err_msg
 

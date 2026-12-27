@@ -6,6 +6,7 @@ import json
 import math
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -444,6 +445,40 @@ def _instantiate_window(
     )
 
 
+def _resolve_peak_darkness(
+    peak_date: date,
+    peak_utc: datetime | None,
+    peak_duration_hours: float,
+    darkness_window_for_date: Callable[[date], DarknessWindow | None] | None,
+) -> tuple[DarknessWindow | None, bool | None]:
+    """Find the peak night's darkness window and whether the peak occurs during darkness."""
+    if darkness_window_for_date is None:
+        return None, None
+
+    if peak_utc is None:
+        return darkness_window_for_date(peak_date), None
+
+    candidates: list[DarknessWindow] = []
+    for offset in (-1, 0, 1):
+        win = darkness_window_for_date(peak_date + timedelta(days=offset))
+        if win is not None:
+            candidates.append(win)
+
+    if not candidates:
+        return None, False
+
+    for win in candidates:
+        if peak_overlaps_darkness(peak_utc, peak_duration_hours, win) is True:
+            return win, True
+
+    # Pick the darkness window whose midpoint is closest to peak_utc.
+    closest = min(
+        candidates,
+        key=lambda w: abs(((w.start + (w.end - w.start) / 2) - peak_utc).total_seconds()),
+    )
+    return closest, False
+
+
 def get_meteor_showers(
     reference_date: date,
     *,
@@ -451,6 +486,7 @@ def get_meteor_showers(
     peak_window_days: int = 2,
     catalog: tuple[MeteorShowerCatalogEntry, ...] | None = None,
     darkness_window: DarknessWindow | None = None,
+    darkness_window_for_date: Callable[[date], DarknessWindow | None] | None = None,
 ) -> tuple[MeteorShowerEvent, ...]:
     """Return active and upcoming major Northern Hemisphere meteor showers."""
     if upcoming_days < 0:
@@ -488,6 +524,13 @@ def get_meteor_showers(
             moon_eval_date = reference_date if is_active else peak_date
             illum = moon_illumination_from_phase(float(astral_moon_phase(moon_eval_date)))
 
+            peak_darkness_window, peak_occurs_in_darkness = _resolve_peak_darkness(
+                peak_date,
+                peak_utc,
+                entry.peak_duration_hours,
+                darkness_window_for_date,
+            )
+
             events.append(
                 MeteorShowerEvent(
                     code=entry.code,
@@ -502,6 +545,8 @@ def get_meteor_showers(
                         entry.peak_duration_hours,
                         darkness_window,
                     ),
+                    peak_darkness_window=peak_darkness_window,
+                    peak_occurs_in_darkness=peak_occurs_in_darkness,
                     zhr=entry.zhr,
                     status=status,
                     days_to_peak=days_to_peak,

@@ -444,7 +444,9 @@ def test_full_mocked_aggregation_and_byte_stability(caplog: pytest.LogCaptureFix
     assert snap1.air_quality is not None and snap1.air_quality.us_aqi == 22.0
     assert snap1.aurora is not None and snap1.aurora.ovation is not None
     assert snap1.aurora.ovation.north_horizon_max_probability == 38
+    assert snap1.aurora.kp_forecast[0].in_darkness is False  # 18:00Z = 10:00 AM PST (daytime)
     assert snap1.astronomy is not None and snap1.astronomy.sun_moon is not None
+    assert len(snap1.astronomy.upcoming_darkness_windows) == 4
     assert snap1.source_status["astronomy"].status == "ok"
 
 

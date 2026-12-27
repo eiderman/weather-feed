@@ -187,3 +187,60 @@ def compute_sun_moon(
         moon_phase_name=moon_phase_name(phase_days),
         moon_illumination_pct=moon_illumination_from_phase(phase_days),
     )
+
+
+def compute_darkness_window_for_date(
+    latitude: float,
+    longitude: float,
+    target_date: date,
+    *,
+    elevation: Length | float | int = 0.0,
+    tz_name: str = "America/Los_Angeles",
+) -> DarknessWindow | None:
+    """Compute the continuous nighttime darkness window starting after target_date's sunset."""
+    tz = ZoneInfo(tz_name)
+    observer = Observer(
+        latitude=latitude,
+        longitude=longitude,
+        elevation=_elevation_meters(elevation),
+    )
+    sunset_utc = _safe_sun_event(astral_sunset, observer, target_date=target_date, tz=tz)
+    return _compute_tonight_darkness_window(
+        observer,
+        local_date=target_date,
+        tz=tz,
+        sunset_utc=sunset_utc,
+    )
+
+
+def compute_darkness_windows(
+    latitude: float,
+    longitude: float,
+    start_date: date,
+    *,
+    days: int = 4,
+    elevation: Length | float | int = 0.0,
+    tz_name: str = "America/Los_Angeles",
+) -> tuple[DarknessWindow, ...]:
+    """Compute consecutive nighttime darkness windows starting on start_date."""
+    if days <= 0:
+        return ()
+    tz = ZoneInfo(tz_name)
+    observer = Observer(
+        latitude=latitude,
+        longitude=longitude,
+        elevation=_elevation_meters(elevation),
+    )
+    windows: list[DarknessWindow] = []
+    for offset in range(days):
+        d = start_date + timedelta(days=offset)
+        sunset_utc = _safe_sun_event(astral_sunset, observer, target_date=d, tz=tz)
+        window = _compute_tonight_darkness_window(
+            observer,
+            local_date=d,
+            tz=tz,
+            sunset_utc=sunset_utc,
+        )
+        if window is not None:
+            windows.append(window)
+    return tuple(windows)

@@ -7,7 +7,13 @@ from pathlib import Path
 
 from weatherstation_units import Length
 
-from .celestial import compute_sun_moon, moon_illumination_from_phase, moon_phase_name
+from .celestial import (
+    compute_darkness_window_for_date,
+    compute_darkness_windows,
+    compute_sun_moon,
+    moon_illumination_from_phase,
+    moon_phase_name,
+)
 from .events import (
     DEFAULT_METEOR_CACHE_MAX_AGE_DAYS,
     DEFAULT_METEOR_SHOWER_CATALOG_URL,
@@ -76,11 +82,26 @@ async def fetch_astronomy_snapshot(
         max_age_days=meteor_cache_max_age_days,
         now=fetched_at,
     )
+    upcoming_darkness = compute_darkness_windows(
+        latitude,
+        longitude,
+        sun_moon.local_date,
+        days=4,
+        elevation=elevation,
+        tz_name=tz_name,
+    )
     showers = get_meteor_showers(
         sun_moon.local_date,
         upcoming_days=upcoming_shower_days,
         catalog=catalog,
         darkness_window=sun_moon.darkness_window,
+        darkness_window_for_date=lambda d: compute_darkness_window_for_date(
+            latitude,
+            longitude,
+            d,
+            elevation=elevation,
+            tz_name=tz_name,
+        ),
     )
 
     if swpc_client is not None:
@@ -106,6 +127,7 @@ async def fetch_astronomy_snapshot(
         sun_moon=sun_moon,
         aurora=aurora,
         meteor_showers=showers,
+        upcoming_darkness_windows=upcoming_darkness,
     )
 
 
@@ -128,6 +150,8 @@ __all__ = [
     "SolarWindSummary",
     "SunMoonWindow",
     "classify_moon_interference",
+    "compute_darkness_window_for_date",
+    "compute_darkness_windows",
     "compute_sun_moon",
     "fetch_astronomy_snapshot",
     "get_meteor_showers",
