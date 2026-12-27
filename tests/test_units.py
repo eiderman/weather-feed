@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from weatherstation_units import CANONICAL_METRIC_UNITS, Length, Pressure, Speed, Temperature
+from weatherstation_units import CANONICAL_METRIC_UNITS, Length, Pressure, Speed, Temperature, degrees_to_cardinal
 
 
 def test_temperature_conversions_and_units() -> None:
@@ -67,3 +67,15 @@ def test_speed_and_pressure_conversions() -> None:
     assert CANONICAL_METRIC_UNITS["temperature"] == "°C"
     assert CANONICAL_METRIC_UNITS["wind_speed"] == "m/s"
     assert CANONICAL_METRIC_UNITS["pressure"] == "hPa"
+
+
+def test_degrees_to_cardinal() -> None:
+    assert degrees_to_cardinal(None) is None
+    assert degrees_to_cardinal(0) == "N"
+    assert degrees_to_cardinal(359) == "N"
+    assert degrees_to_cardinal(90) == "E"
+    assert degrees_to_cardinal(112) == "ESE"
+    assert degrees_to_cardinal(245) == "WSW"
+    assert degrees_to_cardinal(290) == "WNW"
+    with pytest.raises(ValueError):
+        degrees_to_cardinal(float("nan"))

@@ -2,17 +2,46 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from weatherstation_units import Length, Temperature
+from weatherstation_units import Length, Pressure, Speed, Temperature
 
 if TYPE_CHECKING:
     from .client import NWSClient
 
 
 class _NWSModel(BaseModel):
-    model_config = ConfigDict(extra="allow", frozen=True)
+    model_config = ConfigDict(extra="allow", frozen=True, arbitrary_types_allowed=True)
+
+
+def _parse_utc_timestamp(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    dt = datetime.fromisoformat(normalized)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _extract_value_unit_qc(properties: dict[str, Any], key: str) -> tuple[Any, str | None, str | None]:
+    raw = properties.get(key)
+    if not isinstance(raw, dict):
+        return None, None, None
+    qc = raw.get("qualityControl")
+    qc_str = str(qc).strip() if qc is not None and str(qc).strip() else None
+    return raw.get("value"), raw.get("unitCode"), qc_str
+
+
+def _optional_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    return float(value)
 
 
 def _as_list(value: list[str] | str | None) -> list[str]:
@@ -278,9 +307,92 @@ class Station(_NWSModel):
             time_zone=properties.get("timeZone"),
         )
 
-    async def fetch_latest_observation(self, client: "NWSClient") -> dict[str, Any]:
+    async def fetch_latest_observation(self, client: "NWSClient") -> "StationObservation":
         station_id = self.station_identifier or self.id.rsplit("/", 1)[-1]
         return await client.get_latest_station_observation(station_id)
+
+
+class StationObservation(_NWSModel):
+    id: str
+    station_id: str | None = None
+    station_name: str | None = None
+    provider: str | None = None
+    timestamp: datetime | None = None
+    text_description: str | None = None
+    elevation: Length | None = None
+    temperature: Temperature | None = None
+    dewpoint: Temperature | None = None
+    relative_humidity: float | None = None
+    wind_direction: float | None = None
+    wind_speed: Speed | None = None
+    wind_gust: Speed | None = None
+    barometric_pressure: Pressure | None = None
+    sea_level_pressure: Pressure | None = None
+    precip_last_hour: Length | None = None
+    quality_control: dict[str, str] = Field(default_factory=dict)
+
+    @classmethod
+    def from_api(cls, payload: dict[str, Any]) -> "StationObservation":
+        properties = payload.get("properties") or {}
+
+        station_id = properties.get("stationId")
+        if not station_id:
+            station_url = properties.get("station")
+            if isinstance(station_url, str) and station_url.strip():
+                station_id = station_url.rstrip("/").rsplit("/", 1)[-1]
+
+        qc_flags: dict[str, str] = {}
+
+        elev_val, elev_unit, _ = _extract_value_unit_qc(properties, "elevation")
+        temp_val, temp_unit, temp_qc = _extract_value_unit_qc(properties, "temperature")
+        dew_val, dew_unit, dew_qc = _extract_value_unit_qc(properties, "dewpoint")
+        rh_val, _, rh_qc = _extract_value_unit_qc(properties, "relativeHumidity")
+        wdir_val, _, wdir_qc = _extract_value_unit_qc(properties, "windDirection")
+        wspd_val, wspd_unit, wspd_qc = _extract_value_unit_qc(properties, "windSpeed")
+        wgst_val, wgst_unit, wgst_qc = _extract_value_unit_qc(properties, "windGust")
+        baro_val, baro_unit, baro_qc = _extract_value_unit_qc(properties, "barometricPressure")
+        slp_val, slp_unit, slp_qc = _extract_value_unit_qc(properties, "seaLevelPressure")
+        p1h_val, p1h_unit, p1h_qc = _extract_value_unit_qc(properties, "precipitationLastHour")
+
+        for field_name, qc_val in (
+            ("temperature", temp_qc),
+            ("dewpoint", dew_qc),
+            ("relative_humidity", rh_qc),
+            ("wind_direction", wdir_qc),
+            ("wind_speed", wspd_qc),
+            ("wind_gust", wgst_qc),
+            ("barometric_pressure", baro_qc),
+            ("sea_level_pressure", slp_qc),
+            ("precip_last_hour", p1h_qc),
+        ):
+            if qc_val is not None:
+                qc_flags[field_name] = qc_val
+
+        raw_desc = properties.get("textDescription")
+        text_description = str(raw_desc).strip() if isinstance(raw_desc, str) and raw_desc.strip() else None
+
+        raw_provider = properties.get("provider")
+        provider = str(raw_provider).strip() if isinstance(raw_provider, str) and raw_provider.strip() else None
+
+        return cls(
+            id=str(payload.get("id") or properties.get("@id") or ""),
+            station_id=str(station_id) if station_id else None,
+            station_name=properties.get("stationName"),
+            provider=provider,
+            timestamp=_parse_utc_timestamp(properties.get("timestamp")),
+            text_description=text_description,
+            elevation=Length.from_optional(elev_val, elev_unit),
+            temperature=Temperature.from_optional(temp_val, temp_unit),
+            dewpoint=Temperature.from_optional(dew_val, dew_unit),
+            relative_humidity=_optional_float(rh_val),
+            wind_direction=_optional_float(wdir_val),
+            wind_speed=Speed.from_optional(wspd_val, wspd_unit),
+            wind_gust=Speed.from_optional(wgst_val, wgst_unit),
+            barometric_pressure=Pressure.from_optional(baro_val, baro_unit),
+            sea_level_pressure=Pressure.from_optional(slp_val, slp_unit),
+            precip_last_hour=Length.from_optional(p1h_val, p1h_unit),
+            quality_control=qc_flags,
+        )
 
 
 class ProductSummary(_NWSModel):
