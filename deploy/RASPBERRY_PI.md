@@ -105,3 +105,12 @@ journalctl -u weatherstation-collect.service -n 50 --no-pager
 ```
 
 *(Prefer cron over `systemd`? See `deploy/crontab.example`.)*
+
+## 7. Forecast Verification Report (Optional)
+
+When `VERIFICATION_DB_PATH` is set in `deploy/.env`, each hourly run archives issued Open-Meteo and NWS forecasts alongside CWOP/SNOTEL ground-truth observations in a local SQLite WAL database (never committed to Git, and any logging error never blocks publishing `weather.json`). Inspect accuracy over the last 90 days at any time:
+
+```bash
+~/WeatherStation/.venv/bin/python -m weatherstation.verification_log \
+  --db /home/pi/weatherstation-data/forecast_verification.sqlite --days 90
+```
