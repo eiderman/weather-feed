@@ -131,6 +131,15 @@ class MeteorShowerEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class LunarDayTimes:
+    """UTC moonrise and moonset times for a single local calendar date."""
+
+    local_date: date
+    moonrise: datetime | None
+    moonset: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
 class AstronomySnapshot:
     """Combined night-sky snapshot (sun/moon, aurora, and meteor showers)."""
 
@@ -139,3 +148,4 @@ class AstronomySnapshot:
     aurora: AuroraSnapshot | None = None
     meteor_showers: tuple[MeteorShowerEvent, ...] = ()
     upcoming_darkness_windows: tuple[DarknessWindow, ...] = ()
+    upcoming_lunar_times: tuple[LunarDayTimes, ...] = ()

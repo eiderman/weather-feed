@@ -212,6 +212,13 @@
           },
           "title": "Upcoming Darkness Windows",
           "type": "array"
+        },
+        "upcoming_lunar_times": {
+          "items": {
+            "$ref": "#/$defs/LunarTimesItem"
+          },
+          "title": "Upcoming Lunar Times",
+          "type": "array"
         }
       },
       "title": "AstronomySection",
@@ -1507,6 +1514,45 @@
         "timezone"
       ],
       "title": "LocationInfo",
+      "type": "object"
+    },
+    "LunarTimesItem": {
+      "additionalProperties": false,
+      "description": "UTC moonrise/moonset times for a single local calendar date.",
+      "properties": {
+        "local_date": {
+          "title": "Local Date",
+          "type": "string"
+        },
+        "moonrise_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Moonrise Utc"
+        },
+        "moonset_utc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Moonset Utc"
+        }
+      },
+      "required": [
+        "local_date"
+      ],
+      "title": "LunarTimesItem",
       "type": "object"
     },
     "MeteorShowerItem": {
@@ -2911,6 +2957,15 @@
         },
         "title": {
           "title": "Title",
+          "type": "string"
+        },
+        "tone": {
+          "default": "hazard",
+          "enum": [
+            "hazard",
+            "opportunity"
+          ],
+          "title": "Tone",
           "type": "string"
         },
         "valid_from_utc": {

@@ -13,6 +13,7 @@ from .formatting import SourceStatus, to_deterministic_json
 SCHEMA_VERSION: Literal["1.0"] = "1.0"
 
 SyntheticAlertSeverity = Literal["info", "advisory", "watch", "prime"]
+SyntheticAlertTone = Literal["hazard", "opportunity"]
 ObservationSourceName = Literal["cwop", "snotel", "open_meteo"]
 CwopStatus = Literal["active", "stale", "offline"]
 SnotelDurationName = Literal["daily", "hourly"]
@@ -75,6 +76,7 @@ class SyntheticAlert(_SnapshotModel):
     id: str
     category: str
     severity: SyntheticAlertSeverity
+    tone: SyntheticAlertTone = "hazard"
     title: str
     summary: str
     valid_from_utc: str | None = None
@@ -431,11 +433,20 @@ class MeteorShowerItem(_SnapshotModel):
     details_url: str
 
 
+class LunarTimesItem(_SnapshotModel):
+    """UTC moonrise/moonset times for a single local calendar date."""
+
+    local_date: str
+    moonrise_utc: str | None = None
+    moonset_utc: str | None = None
+
+
 class AstronomySection(_SnapshotModel):
     """Local sun/moon darkness windows and active/upcoming meteor showers."""
 
     sun_moon: SunMoonItem | None = None
     upcoming_darkness_windows: list[DarknessWindowItem] = Field(default_factory=list)
+    upcoming_lunar_times: list[LunarTimesItem] = Field(default_factory=list)
     meteor_showers: list[MeteorShowerItem] = Field(default_factory=list)
 
 

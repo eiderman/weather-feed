@@ -9,7 +9,6 @@ from .alerts import (
     evaluate_heat_solar_alert,
     evaluate_meteor_shower_alerts,
     evaluate_snapshot_alerts,
-    evaluate_snow_level_alert,
     evaluate_synthetic_alerts,
 )
 from .config import SiteConfig, load_site_config
@@ -50,7 +49,6 @@ __all__ = [
     "evaluate_heat_solar_alert",
     "evaluate_meteor_shower_alerts",
     "evaluate_snapshot_alerts",
-    "evaluate_snow_level_alert",
     "evaluate_synthetic_alerts",
     "export_json_schema",
     "extract_snow_accumulations",

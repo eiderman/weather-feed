@@ -13,10 +13,8 @@ from weatherstation.alerts import (
     evaluate_heat_solar_alert,
     evaluate_meteor_shower_alerts,
     evaluate_snapshot_alerts,
-    evaluate_snow_level_alert,
     evaluate_synthetic_alerts,
 )
-from weatherstation.config import SiteConfig
 from weatherstation.schema import (
     AirQualitySection,
     AstronomySection,
@@ -29,14 +27,9 @@ from weatherstation.schema import (
     KpForecastItem,
     LocationInfo,
     MeteorShowerItem,
-    NWSZoneForecast,
-    NWSZonePeriod,
     OvationSummaryItem,
     ResolvedMetric,
     SnapshotMeta,
-    SnotelCurrentMetrics,
-    SnotelDeltasItem,
-    SnowpackSection,
     SolarWindItem,
     SunMoonItem,
     WeatherSnapshot,
@@ -498,137 +491,7 @@ def test_heat_solar_alert_rules(
 
 
 # ---------------------------------------------------------------------------
-# 4. Snow Level / Accumulation
-# ---------------------------------------------------------------------------
-
-
-def _make_nws_zone(zone_id: str, snow_level_min_m: float | None, period_index: int = 0) -> NWSZoneForecast:
-    periods: list[NWSZonePeriod] = []
-    for idx in range(period_index + 1):
-        is_target = idx == period_index
-        periods.append(
-            NWSZonePeriod(
-                number=idx + 1,
-                name=f"Period {idx + 1}",
-                snow_mentioned=is_target and snow_level_min_m is not None,
-                snow_level_min_m=snow_level_min_m if is_target else None,
-                snow_level_in_focus=is_target and snow_level_min_m is not None and snow_level_min_m <= 1524.0,
-                snow_accumulation_mentions=["New snow accumulation of 2 to 4 inches"] if is_target else [],
-            )
-        )
-    return NWSZoneForecast(zone_id=zone_id, periods=periods)
-
-
-@pytest.mark.parametrize(
-    ("name", "nws_zones", "om_snow_24h_mm", "om_freezing_m", "expected_severity"),
-    [
-        (
-            "nws_snow_level_at_threshold_advisory",
-            {"WAZ523": _make_nws_zone("WAZ523", 1524.0)},
-            0.0,
-            2000.0,
-            "advisory",
-        ),
-        (
-            "open_meteo_1in_snow_with_low_freezing_level_advisory",
-            {},
-            25.4,
-            1400.0,
-            "advisory",
-        ),
-        (
-            "open_meteo_6in_snow_escalates_watch",
-            {},
-            152.4,
-            1200.0,
-            "watch",
-        ),
-        (
-            "combined_nws_and_4in_open_meteo_escalates_watch",
-            {"WAZ048": _make_nws_zone("WAZ048", 1371.6)},
-            101.6,
-            1350.0,
-            "watch",
-        ),
-        # Non-trigger boundaries
-        (
-            "nws_snow_level_above_threshold",
-            {"WAZ523": _make_nws_zone("WAZ523", 1600.0)},
-            10.0,
-            1600.0,
-            None,
-        ),
-        (
-            "open_meteo_snow_below_1in",
-            {},
-            25.0,
-            1200.0,
-            None,
-        ),
-        (
-            "open_meteo_heavy_snow_but_high_freezing_level",
-            {},
-            80.0,
-            1800.0,
-            None,
-        ),
-        (
-            "nws_snow_level_only_in_distant_period_5",
-            {"WAZ523": _make_nws_zone("WAZ523", 1300.0, period_index=4)},
-            0.0,
-            2000.0,
-            None,
-        ),
-    ],
-)
-def test_snow_level_alert_rules(
-    name: str,
-    nws_zones: dict[str, NWSZoneForecast],
-    om_snow_24h_mm: float,
-    om_freezing_m: float,
-    expected_severity: str | None,
-) -> None:
-    now = datetime(2026, 12, 27, 18, 0, tzinfo=timezone.utc)
-    forecast = ForecastSection(
-        nws_zones=nws_zones,
-        open_meteo_hourly=[
-            HourlyForecastItem(
-                time_utc="2026-12-27T19:00:00Z",
-                snowfall=om_snow_24h_mm / 2.0,
-                freezing_level_height=om_freezing_m,
-            ),
-            HourlyForecastItem(
-                time_utc="2026-12-27T20:00:00Z",
-                snowfall=om_snow_24h_mm / 2.0,
-                freezing_level_height=om_freezing_m + 50.0,
-            ),
-        ],
-    )
-    snowpack = SnowpackSection(
-        snotel_current=SnotelCurrentMetrics(station_triplet="352:WA:SNTL", snow_depth=0.508),
-        deltas=SnotelDeltasItem(snow_depth_24h=0.076),
-    )
-    alert = evaluate_snow_level_alert(
-        config=SiteConfig(),
-        forecast=forecast,
-        current=CurrentConditions(),
-        snowpack=snowpack,
-        now_utc=now,
-        generated_at_utc="2026-12-27T18:00:00Z",
-    )
-    if expected_severity is None:
-        assert alert is None, f"Expected no alert for {name}, got {alert}"
-    else:
-        assert alert is not None
-        assert alert.id == "snow-level-accumulation"
-        assert alert.category == "snow_level"
-        assert alert.severity == expected_severity
-        assert alert.metrics["snotel_snow_depth_24h_m"] == 0.076
-        assert "SNOTEL 24h snow depth change +0.076 m" in alert.summary
-
-
-# ---------------------------------------------------------------------------
-# 5. Wildfire Smoke / Air Quality
+# 4. Wildfire Smoke / Air Quality
 # ---------------------------------------------------------------------------
 
 
@@ -688,7 +551,6 @@ def test_deterministic_sorting_and_snapshot_helper() -> None:
             uv_index=8.5,
         ),
         forecast=ForecastSection(
-            nws_zones={"WAZ523": _make_nws_zone("WAZ523", 1400.0)},
             open_meteo_hourly=[
                 HourlyForecastItem(time_utc="2026-12-28T04:00:00Z", cloud_cover=10.0),
                 HourlyForecastItem(time_utc="2026-12-28T05:00:00Z", cloud_cover=10.0),
@@ -706,20 +568,17 @@ def test_deterministic_sorting_and_snapshot_helper() -> None:
     )
 
     alerts = evaluate_snapshot_alerts(snapshot)
-    assert [(a.severity, a.category, a.id) for a in alerts] == [
-        ("prime", "aurora", "aurora-viewing"),
-        ("prime", "meteor_shower", "meteor-shower-gem"),
-        ("watch", "air_quality", "wildfire-smoke-air-quality"),
-        ("advisory", "heat_solar", "high-elevation-heat-solar"),
-        ("advisory", "meteor_shower", "meteor-shower-ori"),
-        ("advisory", "snow_level", "snow-level-accumulation"),
+    assert [(a.severity, a.tone, a.category, a.id) for a in alerts] == [
+        ("prime", "opportunity", "aurora", "aurora-viewing"),
+        ("prime", "opportunity", "meteor_shower", "meteor-shower-gem"),
+        ("watch", "hazard", "air_quality", "wildfire-smoke-air-quality"),
+        ("advisory", "hazard", "heat_solar", "high-elevation-heat-solar"),
+        ("advisory", "opportunity", "meteor_shower", "meteor-shower-ori"),
     ]
     # Re-evaluating directly yields identical list
     direct = evaluate_synthetic_alerts(
-        config=SiteConfig(),
         current=snapshot.current,
         forecast=snapshot.forecast,
-        snowpack=snapshot.snowpack,
         air_quality=snapshot.air_quality,
         aurora=snapshot.aurora,
         astronomy=snapshot.astronomy,
