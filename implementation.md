@@ -1,0 +1,386 @@
+# WeatherStation Implementation Plan
+
+Living multiphase implementation plan for the **Old Blewett Pass Weather Aggregator** (see [project.md](project.md)).
+
+Each phase is scoped as **one standalone commit and push** executable by a fresh agent with no prior conversation context. Update the **Phase Tracker** and **Decision Log** in this file at the end of every phase.
+
+---
+
+## Target Site Profile
+
+| Parameter | Value | Notes |
+| --- | --- | --- |
+| Site | Old Blewett Pass, WA | Mountain pass microclimate |
+| Coordinates | `47.3482, -120.6734` | `47°20'53"N 120°40'24"W` |
+| Elevation | `4290 ft` (`1308 m`) | Used for Open-Meteo `elevation` override and snow-level focus (`4500–5000 ft`) |
+| Timezone | `America/Los_Angeles` (display) / **UTC** (internal & JSON) | All internal data and JSON timestamps are ISO-8601 UTC (`Z`); clients convert for display |
+| NWS Zones | `WAZ523`, `WAZ048` | Exact border zones from `project.md` (PDT + OTX offices; legacy `WAZ522`/`WAZ696` retired) |
+| Primary Current Weather | Open-Meteo (`elevation=1308`) | Primary current weather & forecast source; supplemented by CWOP `GW3895` wind/temp when active |
+| SNOTEL Station | `352:WA:SNTL` (Blewett Pass) | Elev ~4,240 ft; `DAILY` default (`HOURLY` optional) for snow depth (`SNWD`), SWE (`WTEQ`), precip (`PREC`/`PRCP`), temp (`TOBS`) + SQLite historical trends |
+| Local CWOP Station | `GW3895` (CWOP) / `G3895` (MADIS) | Local wind/temp when active; currently offline — degrades cleanly to Open-Meteo |
+| Target Hardware | **Raspberry Pi Zero 2 W** | 64-bit ARM64 Raspberry Pi OS, **512 MB RAM** — keep memory footprint & SD writes lean |
+| Initial Update Cadence | **Hourly** | Start hourly (~24 commits/day); revisit toward 15-min cadence later via timer config |
+| Publishing Target | **Dedicated public GitHub repo (Pages)** | Hosts both `weather.json` and the static web client together (same-origin, zero CORS issues, clean code history) |
+
+---
+
+## Fresh Agent Execution Protocol
+
+Every agent executing a phase MUST follow this workflow:
+
+1. Read `AGENTS.md`, `project.md`, and this `implementation.md` (especially the **Phase Tracker** and **Decision Log**).
+2. Identify the next `pending` phase (or the specific phase requested by the user). Do not start later phases in the same commit.
+3. Follow repository conventions & hard invariants:
+   - Async-first HTTP with `httpx.AsyncClient` (injectable for `httpx.MockTransport` testing).
+   - Frozen Pydantic v2 models (`ConfigDict(extra="allow", frozen=True)`) for API payloads and snapshot schema.
+   - Register any new top-level package in `pyproject.toml` under `[tool.setuptools.packages.find]`.
+   - **UTC everywhere:** Every internal timestamp and every timestamp written to `weather.json` MUST be normalized to ISO-8601 UTC (`...Z`). **Critical SNOTEL gotcha:** NRCS Report Generator timestamps omit timezone offsets and stay in fixed **PST (`UTC-8`) year-round (no DST)** — always convert using fixed `UTC-8`, never `America/Los_Angeles`.
+   - **Never fail the whole run on partial failure:** No single failed API, NWS zone, or sub-feed may abort snapshot generation or publishing. Isolate every source/sub-feed and propagate structured error details in `SourceStatus` / `sub_sources` so UIs render them visibly.
+   - **Pi Zero 2 W budget (512 MB RAM):** Keep memory usage lean (prefer `DAILY` SNOTEL history on the Pi, avoid duplicate large buffers when parsing `ovation_aurora_latest.json`).
+   - **Privacy:** Never commit personal contact emails or API keys (`NWS_USER_AGENT`, `APRS_FI_API_KEY`, `WSDOT_ACCESS_CODE` come from env vars only and must never be written into public `weather.json`).
+   - Keep all unit tests offline and deterministic (`uv run --isolated --with . --with pytest pytest -v`).
+4. Before committing:
+   - Run the full test suite (`pytest -v`) and verify zero regressions.
+   - Run live API smoke checks if network access is available (note in Decision Log if skipped offline or if upstream behavior differed from expectations).
+   - Update this `implementation.md`: mark the phase `done`, record the commit hash, and log any schema/API/design decisions in the **Decision Log**.
+   - Confirm no local runtime artifacts (`*.sqlite*`, `weather_snapshot.json`, etc.) are staged.
+5. Create a single clean commit for the phase and push (if pushing is authorized in the current session).
+
+---
+
+## Output Contract Sketch (Scoped as We Go)
+
+> **Format Decision:** Use **Pydantic v2** models as the source of truth and auto-export standard **JSON Schema** (`model_json_schema()`) in Phase 5 rather than Protobuf/Thrift. This avoids codegen toolchains on the Raspberry Pi while keeping the published output human-readable, multi-line, statically ordered, diff-friendly JSON for thin web clients.
+
+High-level shape to refine as Phases 2–4 land concrete models:
+
+```jsonc
+{
+  "schema_version": "1.0",
+  "meta": { "generated_at_utc": "...", "cadence_minutes": 60 },
+  "location": { "name": "Old Blewett Pass", "lat": 47.3482, "lon": -120.6734, "elevation_ft": 4290 },
+  "source_status": { "open_meteo": {}, "nws": {}, "snotel": {}, "cwop": {}, "astronomy": {} },
+  "alerts": { "nws": [], "synthetic": [] },
+  "current": { "primary_source": "open_meteo", "temperature_f": 0, "apparent_temperature_f": 0, "uv_index": 0, "wind": {}, "cwop": {} },
+  "forecast": { "nws_zones": {}, "open_meteo_hourly": [], "open_meteo_daily": [] },
+  "snowpack": { "snotel_current": {}, "deltas": {}, "historical_comparison": {} },
+  "air_quality": {},
+  "aurora": {},
+  "astronomy": { "sun_moon": {}, "meteor_showers": [] },
+  "mountain_pass": null
+}
+```
+
+---
+
+## API & Data Source Inventory
+
+### Core Sources
+
+| Domain | Package | API / Library | Auth / Cost | Key Endpoints & Notes |
+| --- | --- | --- | --- | --- |
+| NWS Alerts & Zone Forecasts | `weatherstation_nws/` (existing) | NOAA/NWS `api.weather.gov` | Free; `User-Agent` header required | `/alerts/active?zone=WAZ523,WAZ048`, `/zones/forecast/{id}/forecast`, `/stations/{id}/observations/latest` |
+| Snowpack, Precip & Historical Trends | `snotel/` (existing) | USDA NRCS AWDB REST + Report Generator CSV + local SQLite (`blewett_snotel.sqlite`) | Free; no key | Live recent window + optional SQLite historical day-of-year comparison (median/percentile vs. prior years) |
+| Elevation-Adjusted Forecast, UV & Air Quality | `open_meteo/` (Phase 2) | Open-Meteo Forecast (`api.open-meteo.com`) + Air Quality (`air-quality-api.open-meteo.com`) | Free (non-commercial); no key | `/v1/forecast` with `elevation=1308`, `models=best_match`, raw `apparent_temperature` (includes shortwave solar radiation), `uv_index`, `uv_index_clear_sky`, `shortwave_radiation`, `freezing_level_height`, `cloud_cover*`, `snowfall`, `snow_depth`; `/v1/air-quality` for US AQI & `pm2_5` |
+| CWOP Local Wind & Temp | `cwop/` (Phase 3) | Layered: (1) NWS MADIS `/stations/{id}/observations/latest`, (2) `aprs.fi` JSON API | NWS: Free / `aprs.fi`: Free non-commercial key (`APRS_FI_API_KEY`) | Check whether `GW3895`/`G3895` returns any historical/stale point; verify live wire format against an active WA CWOP station if needed |
+| Aurora & Space Weather | `astronomy/` (Phase 4) | NOAA SWPC JSON (`services.swpc.noaa.gov`) | Free; no key | Upstream source behind UAF GI (UAF has no public JSON API). Core: `noaa-planetary-k-index.json`, `planetary_k_index_1m.json`, `noaa-planetary-k-index-forecast.json`, `noaa-scales.json`, `alerts.json`. Best-effort with error reporting: `ovation_aurora_latest.json` and RTSW solar wind `Bz`/speed |
+| Darkness, Moon & Meteor Showers | `astronomy/` (Phase 4) | Local `astral` library + embedded IMO / IAU MDC annual meteor shower catalog | Free; offline | Sunrise/sunset, twilight, moon phase/illumination + active/upcoming major showers with external reference links (e.g., IMO / MeteorShowerCal URLs — no runtime API calls to small third-party sites; eclipses skipped) |
+
+### Final Enhancement Sources (Phase 9)
+
+| Domain | Package | API | Auth / Cost | Why It Helps |
+| --- | --- | --- | --- | --- |
+| Blewett Pass Road & Restriction Alerts | `mountain_conditions/` (Phase 9) | WSDOT Traveler API (`api.wsdot.wa.gov/traveler/api/mountainpasses/{AccessCode}`) | Free key (`WSDOT_ACCESS_CODE`) | US-97 Blewett Pass (`MountainPassID: 11`) road surface, closures, and traction/chain restrictions to drive a pass travel alert (not used as primary weather) |
+| Avalanche Danger | `mountain_conditions/` (Phase 9) | NWAC / Avalanche.org Public API (`api.avalanche.org/v2/public/products/map-layer`) | Free; no key | *East Slopes Central Cascades* zone Alpine/Treeline/Below-Treeline danger ratings and bottom-line summary |
+
+---
+
+## Phase Tracker
+
+| Phase | Title | Status | Commit | Notes |
+| --- | --- | --- | --- | --- |
+| 0 | Baseline `weatherstation_nws`, `snotel`, and prototype NWS snapshot | `done` | `93a4486` | Existing repo baseline |
+| 1 | Core Foundation (`SiteConfig`, Deterministic JSON, NWS Retries, SNOTEL Summary & Historical Stats) | `pending` | — | Lean foundation; full snapshot schema deferred to Phase 5 |
+| 2 | Open-Meteo Client (Elevation Override, UV/Radiation & Air Quality) | `pending` | — | New `open_meteo/` package; uses raw Open-Meteo `apparent_temperature` |
+| 3 | CWOP Local Surface Observation Client (`GW3895`) & Typed NWS Observations | `pending` | — | New `cwop/` package + typed `StationObservation` in `weatherstation_nws/` |
+| 4 | Aurora (NOAA SWPC) & Simplified Meteor Showers (`astronomy/`) | `pending` | — | No eclipses; explicit limitations doc |
+| 5 | Unified Aggregator, `WeatherSnapshot` Schema + JSON Schema, Multi-Zone NWS & SNOTEL Fusion | `pending` | — | Combines all core sources into deterministic static JSON |
+| 6 | Synthetic Alerts Engine (`weatherstation/alerts.py`) | `pending` | — | Pure, testable cross-source alert rules wired into aggregator |
+| 7 | Raspberry Pi Hourly Runner, Diff-Friendly Git Publisher & `systemd` | `pending` | — | Starts at hourly cadence; dedicated data repo/branch |
+| 8 | Thin Static Web Client (GitHub Pages Dashboard) | `pending` | — | Zero-build HTML/CSS/JS reader for static JSON |
+| 9 | Blewett Pass Alerts (WSDOT) & NWAC Avalanche Conditions | `pending` | — | Final enhancement wired into aggregator, alerts & dashboard |
+
+---
+
+## Detailed Phase Specifications
+
+### Phase 1 — Core Foundation (`SiteConfig`, Deterministic JSON, NWS Retries & SNOTEL Summary/History)
+
+**Goal:** Create the minimal `weatherstation/` core utilities (without prematurely locking the full snapshot schema), add bounded retries to `NWSClient`, and add SNOTEL summary + historical-comparison helpers to `snotel/`.
+
+**Deliverables:**
+- `pyproject.toml`: register `weatherstation*` package.
+- `weatherstation/__init__.py`
+- `weatherstation/config.py`:
+  - `SiteConfig` Pydantic model with Old Blewett Pass defaults (`47.3482`, `-120.6734`, `elevation_ft=4290`, `elevation_m=1308`, `timezone="America/Los_Angeles"`, `nws_alert_zones=("WAZ523", "WAZ048")`, `nws_snow_zones=("WAZ523", "WAZ048")`, `snow_level_threshold_ft=5000`, `snotel_triplet="352:WA:SNTL"`, `cwop_station_id="GW3895"`, `madis_station_id="G3895"`).
+  - Support loading overrides from environment variables or an optional JSON config file.
+- `weatherstation/formatting.py`:
+  - `SourceStatus` Pydantic model (`status: Literal["ok", "stale", "degraded", "offline", "disabled"]`, `fetched_at_utc`, `data_timestamp_utc`, `error: str | None = None`, `sub_sources: dict[str, SourceStatus] = {}`) so both top-level source failures and best-effort sub-feed errors (e.g., OVATION, RTSW, single NWS zone) propagate cleanly to the JSON and UIs.
+  - Shared UTC timestamp normalization helpers (`to_utc_iso(dt_or_str)` and `snotel_pst_to_utc_iso(ts)` handling NRCS fixed `UTC-8` with no DST) so every module writes uniform ISO-8601 UTC (`Z`).
+  - Deterministic, multi-line, diff-friendly JSON serializer (`indent=2`, trailing `\n`, `ensure_ascii=False`, stable key ordering, explicit rounding helper `round_opt(val, ndigits)`).
+- `weatherstation_nws/client.py`:
+  - Add bounded exponential retry/backoff on transient HTTP 429, 5xx, and `httpx.TransportError` in `_request_json` (configurable `max_retries=2`, injectable sleep/zero-delay in tests).
+- `snotel/`:
+  - Fix `update_hourly_history` watermark calculation in `snotel/sync.py` to use the earliest latest-timestamp across `selected_elements` (instead of only `selected_elements[0]`).
+  - Support **`DAILY` or `HOURLY` sync & summary optionally**, defaulting to **`DAILY`** for this project (tiny SQLite footprint, fast on Pi Zero 2 W): add `sync_daily_history` / `update_daily_history` (or a `duration="DAILY" | "HOURLY"` option) alongside the existing hourly helpers.
+  - Add `snotel/summary.py`:
+    - `SnotelSummary` Pydantic/dataclass output: latest `snwd`, `wteq`, `tobs`, `prec` (timestamps converted from fixed PST `UTC-8` to ISO-8601 UTC `Z`), 24h / 48h / 72h snow-depth & precip deltas, water-year accum precip, and optional `HistoricalComparison` (day-of-year ±3 day historical median, min, max, percent-of-median, percentile, sample years).
+    - Support both **SQLite mode** (queries `duration="DAILY"` by default — optionally `HOURLY` — from `SnotelSQLiteStore` so trend/historical analysis runs fast on Pi Zero 2 W) and **stateless mode** (computes current + 24h/48h/72h deltas from a live `AWDBClient` recent-window fetch, with `historical_comparison=None`).
+
+**Verification:**
+- Unit tests in `tests/test_foundation.py` (config defaults/overrides, UTC & SNOTEL fixed-PST-to-UTC conversion across summer DST dates, deterministic JSON output stability, `NWSClient` retry on 429/503) and `tests/test_snotel_summary.py` (`DAILY` and `HOURLY` modes, deltas, outlier-safe handling, SQLite historical median/percentile calculation, watermark fix).
+
+**Exit Criteria:** All existing + new tests pass; `implementation.md` updated; single commit pushed.
+
+---
+
+### Phase 2 — Open-Meteo Client (Elevation Override, UV/Radiation & Air Quality)
+
+**Goal:** Build the `open_meteo/` async client serving as the primary current-weather and elevation-adjusted forecast source (`1308 m`), exposing Open-Meteo's raw `apparent_temperature` (which incorporates shortwave solar radiation) alongside `uv_index`, `shortwave_radiation`, cloud cover layers, and wildfire smoke / air quality data.
+
+**Deliverables:**
+- `pyproject.toml`: add `open_meteo*` to `[tool.setuptools.packages.find]`.
+- `open_meteo/__init__.py`, `open_meteo/exceptions.py`, `open_meteo/models.py`, `open_meteo/client.py`:
+  - `OpenMeteoClient(timeout=15.0, client=None, ...)` with `async with` lifecycle and bounded retry on 429/5xx.
+  - `get_forecast(latitude, longitude, *, elevation_m=None, timezone="auto", models="best_match", forecast_days=7)`:
+    - Requests Fahrenheit, mph, inches (`temperature_unit=fahrenheit`, `wind_speed_unit=mph`, `precipitation_unit=inch`).
+    - Current & Hourly variables: `temperature_2m`, `apparent_temperature`, `relative_humidity_2m`, `dew_point_2m`, `wind_speed_10m`, `wind_gusts_10m`, `wind_direction_10m`, `precipitation`, `precipitation_probability`, `snowfall`, `snow_depth`, `freezing_level_height` (converted m -> ft in model helper), `cloud_cover`, `cloud_cover_low`, `cloud_cover_mid`, `cloud_cover_high`, `shortwave_radiation`, `direct_radiation`, `direct_normal_irradiance`, `uv_index`, `uv_index_clear_sky`, `wet_bulb_temperature_2m`, `weather_code`.
+    - Daily variables: `temperature_2m_max`, `temperature_2m_min`, `apparent_temperature_max`, `apparent_temperature_min`, `precipitation_sum`, `snowfall_sum`, `precipitation_probability_max`, `wind_speed_10m_max`, `wind_gusts_10m_max`, `uv_index_max`, `uv_index_clear_sky_max`, `sunrise`, `sunset`, `weather_code`.
+  - No custom feels-like formula yet — site sits in a full-sun clearing, so start with Open-Meteo's raw `apparent_temperature` and capture all solar/heat inputs (`uv_index`, `uv_index_clear_sky`, `shortwave_radiation`, `direct_radiation`, `direct_normal_irradiance`, `wet_bulb_temperature_2m`) for summer analysis (see Decision Log D5).
+  - `get_air_quality(latitude, longitude, *, timezone="auto", forecast_days=3)`:
+    - Calls `https://air-quality-api.open-meteo.com/v1/air-quality` for `us_aqi`, `pm2_5`, `pm10`, `ozone`, `dust` (current + hourly).
+- `examples/fetch_open_meteo.py`: CLI script printing elevation-adjusted current/forecast summary, raw `apparent_temperature` vs. `temperature_2m`, UV index, freezing level (ft), and current AQI for Old Blewett Pass.
+
+**Verification:**
+- Mocked unit tests in `tests/test_open_meteo.py` covering `elevation` query param, freezing-level m -> ft conversion, hourly/daily parsing, air quality parsing, and HTTP error handling.
+- If online: run `examples/fetch_open_meteo.py` and note in Decision Log which fields Open-Meteo's `elevation=1308` adjusts vs. leaves at MSL/model native (e.g., `freezing_level_height`, `uv_index`).
+
+**Exit Criteria:** All tests pass; `implementation.md` updated; single commit pushed.
+
+---
+
+### Phase 3 — CWOP Local Surface Observation Client (`GW3895`) & Typed NWS Observations
+
+**Goal:** Add typed `StationObservation` support to `weatherstation_nws/` and build a lean `cwop/` client for `GW3895` / `G3895` that checks live availability, reports clean `active`/`stale`/`offline` status, and degrades cleanly to Open-Meteo when offline.
+
+**Deliverables:**
+- `weatherstation_nws/`:
+  - Add frozen Pydantic `StationObservation` model (timestamp, temperature, dewpoint, humidity, wind speed/gust/direction, barometric pressure, precip last hour, text description, QC flags) with unit conversion helpers (°C -> °F, km/h or m/s -> mph, Pa -> inHg).
+  - Add `get_latest_station_observation_typed(station_id, *, require_qc=None)` and `get_station_observations(station_id, *, start=None, end=None, limit=None)` on `NWSClient` (preserving existing `get_latest_station_observation` raw dict return for backward compatibility).
+- `pyproject.toml`: add `cwop*` to `[tool.setuptools.packages.find]`.
+- `cwop/__init__.py`, `cwop/exceptions.py`, `cwop/models.py`, `cwop/client.py`:
+  - Normalized `SurfaceObservation` model: `station_id`, `provider` (`"nws_madis" | "aprs_fi"`), `status` (`"active" | "stale" | "offline"`), `observed_at_utc`, `age_minutes`, `temperature_f`, `dewpoint_f`, `relative_humidity_pct`, `wind_speed_mph`, `wind_gust_mph`, `wind_direction_deg`, `wind_direction_cardinal`, `pressure_inhg`, `precip_1h_in`.
+  - Providers:
+    1. `NWSMadisProvider`: queries `api.weather.gov/stations/{station_id}/observations/latest` (and falls back to `/observations?limit=1` to check if a stale/historical reading exists when `/latest` is empty).
+    2. `AprsFiProvider`: queries `https://api.aprs.fi/api/get?name={station_id}&what=wx&apikey={key}&format=json` when `APRS_FI_API_KEY` is set (converts °C -> °F, m/s -> mph, hPa -> inHg, mm -> in).
+  - Staleness threshold (`stale_after_minutes=60`): returns structured `active`, `stale`, or `offline` result without raising on 404/empty station data.
+- `examples/fetch_cwop.py`: CLI tool accepting `--station` (default `GW3895` / `G3895`) so it can also be tested live against any arbitrary active CWOP station.
+
+**Live Discovery Check (Important for Phase 3 Agent):**
+- First probe live whether `G3895` or `GW3895` returns a recent/stale observation on `api.weather.gov` (or `aprs.fi` if key present). Record the exact result in the Decision Log.
+- If `GW3895` returns 404/empty, test the real wire format against a currently active WA CWOP station (or one supplied by the user) before finalizing mocked fixtures so parser assumptions are verified against real upstream payloads.
+
+**Verification:**
+- Mocked unit tests in `tests/test_nws_observations.py` and `tests/test_cwop.py` covering active NWS/MADIS, active `aprs.fi` + unit conversions, stale (>60 min), offline (404/empty), and NWS-to-`aprs.fi` provider fallback.
+
+**Exit Criteria:** All tests pass; `implementation.md` updated; single commit pushed.
+
+---
+
+### Phase 4 — Aurora (NOAA SWPC) & Simplified Meteor Showers (`astronomy/`)
+
+**Goal:** Build the `astronomy/` package focused on poorly publicized / short-notice night-sky opportunities: real-time & 3-day aurora conditions from NOAA SWPC, local darkness/moon windows via `astral`, and simplified major meteor showers — with clear documentation of known limitations. *(Eclipses intentionally excluded.)*
+
+**Deliverables:**
+- `pyproject.toml`:
+  - Add `astral>=3.2` to `dependencies`.
+  - Add `astronomy*` to `[tool.setuptools.packages.find]`.
+- `astronomy/__init__.py`, `astronomy/exceptions.py`, `astronomy/models.py`, `astronomy/README.md`:
+  - Typed Pydantic models: `AuroraSnapshot`, `SolarWindSummary`, `KpForecastPoint`, `SunMoonWindow`, `MeteorShowerEvent`, `AstronomySnapshot`.
+- `astronomy/swpc.py` (`SWPCClient`, async `httpx`):
+  - Core free NOAA SWPC JSON endpoints (note: UAF Geophysical Institute has no public JSON API and itself builds on SWPC + OVATION):
+    - `https://services.swpc.noaa.gov/json/planetary_k_index_1m.json` / `products/noaa-planetary-k-index.json`: latest observed Kp.
+    - `https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json`: next 72h 3-hour Kp forecast + peak predicted Kp/G-scale.
+    - `https://services.swpc.noaa.gov/products/noaa-scales.json` & `/products/alerts.json`: current/forecast NOAA G-scale and active geomagnetic watches/warnings.
+  - **Best-effort sub-feeds with explicit error propagation** (must NOT silently swallow errors — record structured per-feed error details on `AuroraSnapshot.feed_errors` / `SourceStatus.sub_sources` so UIs render them visibly):
+    - `https://services.swpc.noaa.gov/json/ovation_aurora_latest.json`: converts longitude `-120.68 -> 239` (`lon % 360`), extracts **overhead probability** (`lat=47, lon=239`) and **northern-horizon max probability** (`lat=48..52, lon=237..241`).
+    - Real-time solar wind IMF `Bz` (nT) & speed (km/s) from SWPC RTSW JSON (`/json/rtsw/rtsw_mag_1m.json` & `rtsw_wind_1m.json`).
+- `astronomy/celestial.py`:
+  - Uses `astral` for Old Blewett Pass (`47.3482, -120.6734`, `1308 m`, `America/Los_Angeles`): sunrise, sunset, civil/nautical/astronomical dusk & dawn (explicit tonight `darkness_window`), moonrise, moonset, moon phase name, and moon illumination % (0–100%).
+- `astronomy/events.py`:
+  - Simplified embedded IMO / IAU MDC annual catalog of major Northern Hemisphere meteor showers (Quadrantids, Lyrids, Eta Aquariids, Southern Delta Aquariids, Perseids, Draconids, Orionids, Taurids, Leonids, Geminids, Ursids — IAU 3-letter code, active date range, peak month/day, nominal ZHR, best viewing note, and external reference link `details_url` e.g. IMO / MeteorShowerCal page so clients can link out without making automated API calls to small third-party sites).
+  - Returns active and upcoming (next 14 days) showers with moon-interference rating (cloud-cover fusion happens in Phase 6).
+- `astronomy/README.md`:
+  - Explicitly tag current limitations so they can be improved later:
+    - Meteor showers use fixed annual calendar dates rather than exact solar-longitude peak hours.
+    - No per-hour radiant altitude / local horizon terrain masking yet (assumes major Northern Hemisphere showers are observable during dark hours at 47.35°N); UIs can link out via `details_url` for deeper detail.
+    - No rare meteor outburst feeds, comets, or bright satellite/ISS pass predictions yet.
+    - OVATION JSON (~1.5 MB) is best-effort; note bandwidth/caching tradeoff if cadence increases later.
+- `examples/fetch_aurora_astro.py`: CLI script printing tonight's darkness window, moon phase, aurora metrics (plus any sub-feed errors), and active/upcoming meteor showers.
+
+**Verification:**
+- Mocked SWPC tests + date-pinned deterministic tests in `tests/test_astronomy.py`:
+  - `lon % 360` grid indexing (`-120.68 -> 239`) and northern-horizon max aggregation.
+  - Explicit error propagation when `ovation_aurora_latest.json` or RTSW solar wind endpoints fail (core Kp/G-scale still succeeds AND structured errors are returned for UI rendering).
+  - Perseids (Aug 12) and Geminids (Dec 13) active/peak detection, `details_url` generation, and moon interference scoring.
+  - Summer vs. winter twilight/darkness calculations at 47.35°N.
+
+**Exit Criteria:** All tests pass; `astronomy/README.md` limitations documented; `implementation.md` updated; single commit pushed.
+
+---
+
+### Phase 5 — Unified Aggregator, `WeatherSnapshot` Schema + JSON Schema, Multi-Zone NWS & SNOTEL Fusion
+
+**Goal:** Now that all core upstream modules exist with real models, define the concrete `WeatherSnapshot` Pydantic schema (+ exported JSON Schema), wire concurrent resilient aggregation across Open-Meteo, NWS (`WAZ523`/`WAZ048`), SNOTEL (with optional SQLite historical trends), CWOP, and Astronomy, and emit the deterministic static JSON file.
+
+**Deliverables:**
+- `weatherstation/schema.py`:
+  - Concrete, versioned `WeatherSnapshot` (`schema_version = "1.0"`) built directly from the real outputs of Phases 1–4, with an empty/typed `alerts.synthetic: list[SyntheticAlert]` hook ready for Phase 6 and `mountain_pass: MountainPassSection | None = None` ready for Phase 9.
+  - Export script/helper generating `schema/weather_snapshot.schema.json` via `WeatherSnapshot.model_json_schema()` and test verifying the checked-in schema matches the models.
+- `weatherstation/nws_fusion.py`:
+  - Multi-zone NWS fusion strictly for `WAZ523` (PDT) and `WAZ048` (OTX):
+    - Fetches alerts and zone forecasts per zone with **per-zone failure isolation** (if one zone returns 404/5xx on `/zones/forecast/{id}/forecast` or `/alerts/active`, record that zone's error in `source_status["nws"].sub_sources` and continue processing the other zone cleanly).
+    - Deduplicates active alerts across both zones while preserving `zones: [...]` attribution.
+    - Extracts snow-level (`<= 5000 ft`, highlighting `4500–5000 ft`) and snow-accumulation mentions from each zone independently (do not assume matching period names across PDT and OTX). **Important:** check live wording from *both* `WAZ523` (PDT) and `WAZ048` (OTX) so regexes handle phrasing differences across WFOs (e.g., `"snow level around 4500 to 5000 feet"`, `"above 4500 feet"`).
+- `weatherstation/aggregator.py`:
+  - Concurrently fetches Open-Meteo (+ Air Quality), NWS (`WAZ523` & `WAZ048`), SNOTEL (`352:WA:SNTL`), CWOP (`GW3895`), and Aurora/Astronomy via `asyncio.gather(..., return_exceptions=True)` with per-source timeouts.
+  - **Current weather priority:** **Open-Meteo (`elevation=1308`) first** for current weather; surfaces local **CWOP `GW3895`** wind/temp alongside it when `active` (fresh).
+  - **SNOTEL integration:** supports `--snotel-duration daily|hourly` (default **`daily`** for lean Pi Zero 2 W performance). When `--snotel-db` is supplied, updates recent rows in SQLite and computes current snowpack + 24h/48h/72h deltas + **historical day-of-year comparison** (median/min/max/percentile); when omitted, runs statelessly over the recent window.
+  - **Partial-failure resilience (hard invariant):** **no partial failure may fail the overall snapshot build.** Any failing source or sub-feed records structured error details in `source_status[name]` / `sub_sources` (and optionally carries forward the last-known-good section from `--previous` marked `stale`) while all healthy sections publish normally. All timestamps in output are normalized to ISO-8601 UTC (`Z`).
+- `weatherstation/collect.py` (CLI `python -m weatherstation.collect --out data/weather.json [--snotel-db blewett_snotel.sqlite] [--previous data/weather.json]`):
+  - Emits deterministic, multi-line, statically ordered JSON via `weatherstation/formatting.py`.
+  - Keep existing `examples/write_weather_snapshot.py` & `tests/test_snapshot.py` green.
+
+**Verification:**
+- Unit tests in `tests/test_nws_fusion.py` (PDT + OTX snow-level phrasing variants, border-zone alert deduplication) and `tests/test_aggregator.py` (full mocked aggregation, partial source outage, `--previous` stale carryover, SQLite historical comparison, byte-for-byte diff stability, JSON Schema drift check).
+
+**Exit Criteria:** All tests pass; checked-in `schema/weather_snapshot.schema.json` matches models; `implementation.md` updated; single commit pushed.
+
+---
+
+### Phase 6 — Synthetic Alerts Engine (`weatherstation/alerts.py`)
+
+**Goal:** Implement a pure, deterministic, thoroughly tested synthetic alert engine over `WeatherSnapshot` data and wire it into `weatherstation/aggregator.py`.
+
+**Deliverables:**
+- `weatherstation/alerts.py`:
+  - Pure evaluation functions taking snapshot sections + `SiteConfig` and returning deterministically sorted `SyntheticAlert` objects (`id`, `category`, `severity: "info" | "advisory" | "watch" | "prime"`, `title`, `summary`, `valid_from_utc`, `valid_until_utc`, `metrics`):
+    1. **Aurora Viewing Opportunity**: fires when (Kp >= 5 OR OVATION local >= 15% OR OVATION north-horizon >= 35% OR G1+ storm/watch OR sustained Bz <= -7 nT) AND tonight's darkness window overlaps AND Open-Meteo nighttime `cloud_cover <= 40%`. Escalates to `prime` on clear skies (`<= 20%`) + strong activity + manageable moon glare.
+    2. **Meteor Shower Viewing Opportunity**: fires during active peak window (±2 days of peak, ZHR >= 20) when tonight's Open-Meteo cloud cover `<= 35%` and moon illumination `<= 50%`.
+    3. **High-Elevation Solar / Heat Stress**: fires when Open-Meteo `apparent_temperature >= 90°F` OR (`temperature_2m >= 78°F` AND `uv_index >= 8`).
+    4. **Blewett Pass Snow Level / Accumulation**: fires when `WAZ523`/`WAZ048` zone forecast mentions snow level `<= 5000 ft` OR Open-Meteo freezing level `<= 5000 ft` with measurable snowfall (`>= 1 in` / 24h), enriched with SNOTEL 24h snow delta.
+    5. **Wildfire Smoke / Air Quality**: fires when Open-Meteo US AQI `>= 101` (or `pm2_5 >= 35.5 µg/m³`).
+  - Wire `evaluate_synthetic_alerts(...)` into `weatherstation/aggregator.py`.
+  - Document all alert thresholds in a single clear config/constants block so they are easy to tune from real-world pass experience.
+
+**Verification:**
+- Focused table-driven unit tests in `tests/test_alerts.py` testing every rule's trigger, escalation (`advisory` -> `prime`), non-trigger boundaries (e.g., high Kp but 90% cloud cover -> no viewing alert; daylight hours -> no viewing alert; missing/degraded source -> safe no-op), and deterministic sorting.
+- Update `VERIFICATION.md` with full end-to-end snapshot validation checks.
+
+**Exit Criteria:** All tests pass; `implementation.md` updated; single commit pushed.
+
+---
+
+### Phase 7 — Raspberry Pi Hourly Runner, Diff-Friendly Git Publisher & Automation
+
+**Goal:** Build the overlap-safe Raspberry Pi collection & GitHub publishing workflow, starting at an **hourly** cadence so diffs and Git history stay clean while guaranteeing clear liveness.
+
+**Deliverables:**
+- `weatherstation/publish.py` (CLI `python -m weatherstation.publish`):
+  - Exclusive non-blocking file lock (`fcntl.flock`) to prevent overlapping runs.
+  - Runs `collect` (with optional `--snotel-db` for historical comparisons) and performs an **atomic file write** (temp file in target directory -> `os.replace`).
+  - **Hourly commit strategy:** publishes on every hourly run (with clean multi-line deterministic JSON diffs; optional `--skip-if-unchanged` flag available if cadence is later increased to 15 min with an hourly heartbeat).
+  - **Clean Git publishing** (`--git-repo-dir`, `--branch`, `--remote`, `--push`, `--dry-run`):
+    - Stages only the target static JSON file (e.g., `weather.json`) inside the **dedicated public site+data GitHub repo** (which also hosts the static web client on GitHub Pages so `weather.json` is fetched same-origin with zero CORS issues).
+    - Commits with concise timestamp/summary message and pushes with safe `git pull --rebase` retry on non-fast-forward.
+    - Partial upstream API failures MUST NOT block writing/publishing the snapshot — degraded sources publish with their `source_status` errors intact.
+- `deploy/`:
+  - `deploy/weatherstation-collect.service` & `deploy/weatherstation-collect.timer` (`systemd` **hourly** timer with `RandomizedDelaySec=20`, `Persistent=true`, plus commented 15-min override line).
+  - `deploy/crontab.example` (hourly cron alternative).
+  - `deploy/.env.example` (documents `NWS_USER_AGENT`, optional `APRS_FI_API_KEY`, `SNOTEL_DB_PATH`, `SNOTEL_DURATION=daily`, `WEATHER_OUTPUT_PATH`, `WEATHER_GIT_REPO_DIR`).
+  - `deploy/RASPBERRY_PI.md`: concise setup guide tailored for **Raspberry Pi Zero 2 W** (64-bit Raspberry Pi OS for `pydantic-core` wheels, 512 MB RAM notes, Python/uv install, daily SNOTEL SQLite DB bootstrap, dedicated public GitHub repo + deploy key SSH config, systemd enablement, `journalctl` logs).
+
+**Verification:**
+- Unit tests in `tests/test_publish.py` using temporary git repos (`tmp_path` + bare remote): atomic write, minimal multi-line diff commit & push, optional `--skip-if-unchanged` behavior, lockfile contention, dry-run mode.
+
+**Exit Criteria:** All tests pass; `implementation.md` updated; single commit pushed.
+
+---
+
+### Phase 8 — Thin Static Web Client (GitHub Pages Dashboard)
+
+**Goal:** Deliver a fast, zero-build static webpage that reads the published static JSON file directly and presents Old Blewett Pass weather, snowpack (+ historical comparison), border alerts, and night-sky opportunities cleanly on desktop and mobile.
+
+**Deliverables:**
+- `web/index.html`, `web/styles.css`, `web/app.js`:
+  - Pure HTML5 + CSS + vanilla ES module JS (no Node/npm build step; copied/deployed directly into the **dedicated public site+data GitHub Pages repo** alongside `weather.json` so fetching `./weather.json` is same-origin with zero CORS issues).
+  - Defaults to relative `./weather.json` with optional `?src=...` query param override (e.g., `?src=./sample_weather.json` for local dev).
+  - Converts all ISO-8601 UTC (`Z`) timestamps from `weather.json` to `America/Los_Angeles` (or local browser timezone) for display.
+  - Sections:
+    1. **Active Alerts Banner**: Border NWS alerts (`WAZ523`/`WAZ048` chips) + **Synthetic Alerts** (Aurora, Meteor Showers, Solar/UV Heat, Snow Level, Smoke).
+    2. **Current Conditions Card**: Open-Meteo elevation-adjusted temp, raw `apparent_temperature`, and `uv_index` (primary), CWOP `GW3895` wind/temp badge (`active`/`stale`/`offline`), SNOTEL snow depth / SWE / 24h delta / water-year precip + **"vs. Historical" indicator** when present, AQI/smoke badge.
+    3. **Mountain Forecast & Snow Level**: NWS `WAZ523`/`WAZ048` snow-level (`4500–5000 ft` highlight) periods + Open-Meteo 48h hourly / 7-day elevation-adjusted breakdown (including freezing level in ft).
+    4. **Aurora & Night Sky Panel**: Current Kp, 3-day Kp peak, OVATION local & northern-horizon % (showing inline degraded/error notice if OVATION or `Bz` failed), optional IMF `Bz`, tonight's darkness window, cloud cover %, moon phase/illumination, active/upcoming meteor showers with external link-outs (`details_url`).
+    5. **Source Health Footer**: Last updated timestamp (relative age + local time, flagging stale if >75 min old on hourly cadence) and per-source + sub-feed status/error details.
+- `web/sample_weather.json`: realistic sample snapshot validated against `WeatherSnapshot`.
+- `tests/test_web_fixture.py`: validates `web/sample_weather.json` against `weatherstation.schema.WeatherSnapshot`.
+
+**Verification:**
+- `pytest -v` passes including `tests/test_web_fixture.py`.
+- Serve `web/` locally and verify clean rendering with zero console errors against `web/sample_weather.json`.
+- Update `README.md` and `VERIFICATION.md` with end-to-end architecture and client instructions.
+
+**Exit Criteria:** All tests pass; core goals from `project.md` satisfied end-to-end; `implementation.md` updated; single commit pushed.
+
+---
+
+### Phase 9 — Blewett Pass Alerts (WSDOT) & NWAC Avalanche Conditions *(Final Enhancement)*
+
+**Goal:** Add Blewett Pass road/traction/closure alerts (WSDOT) and regional avalanche danger (NWAC) on top of the working end-to-end system without duplicating primary weather sources, wiring them into the aggregator, synthetic alerts, schema, and static web dashboard.
+
+**Deliverables:**
+- `pyproject.toml`: add `mountain_conditions*` to `[tool.setuptools.packages.find]`.
+- `mountain_conditions/__init__.py`, `mountain_conditions/models.py`:
+  - `PassCondition` (pass name, elevation ft, road surface condition, northbound/southbound restriction text, normalized restriction severity `none | traction_advised | traction_required | chains_required | closed`, updated UTC — drives pass travel alerts, **not** primary weather).
+  - `AvalancheForecast` (zone name, published/expires timestamps, danger ratings for `alpine`, `treeline`, `below_treeline`, `travel_advice`, `bottom_line`, `off_season` flag, link).
+- `mountain_conditions/wsdot.py`:
+  - Queries `https://api.wsdot.wa.gov/traveler/api/mountainpasses/{AccessCode}?format=json` when `WSDOT_ACCESS_CODE` is configured, selects Blewett Pass US-97 (`MountainPassID == 11` or name match `"Blewett"`). Returns `disabled` cleanly if unconfigured.
+- `mountain_conditions/nwac.py`:
+  - Queries `https://api.avalanche.org/v2/public/products/map-layer` (free, no key), selects NWAC *East Slopes Central Cascades* zone, handles summer off-season cleanly.
+- End-to-end wiring:
+  - Integrate into `weatherstation/aggregator.py` (`mountain_pass` section), regenerate `schema/weather_snapshot.schema.json`, add `WSDOT_ACCESS_CODE` to `deploy/.env.example`.
+  - Add **Blewett Pass Road / Travel Restriction Alert** rule to `weatherstation/alerts.py`.
+  - Add Blewett Pass restriction pill & optional avalanche card to `web/app.js` and `web/sample_weather.json`.
+- `examples/fetch_mountain_conditions.py`.
+
+**Verification:**
+- Mocked unit tests in `tests/test_mountain_conditions.py` (winter NWAC, summer off-season NWAC, WSDOT Blewett Pass parsing, missing-key disabled state, Blewett Pass synthetic alert rule) + `tests/test_web_fixture.py` + JSON Schema check.
+
+**Exit Criteria:** All tests pass; `implementation.md` marked complete; single commit pushed.
+
+---
+
+## Decision Log & Open Questions
+
+Record architectural choices, API discoveries, and requirement changes here as phases progress.
+
+| ID | Date | Topic | Decision / Current Status |
+| --- | --- | --- | --- |
+| D1 | 2026-12-26 | NWS Zone List & Coordinates | **Locked:** Stay strictly within `project.md` — coordinates `47.3482, -120.6734` (`4290 ft` / `1308 m`) and NWS zones **`WAZ523` (PDT) and `WAZ048` (OTX)** only. Legacy zone IDs in `examples/write_weather_snapshot.py` (`WAZ522`, `WAZ696`) are retired/superseded. |
+| D2 | 2026-12-26 | Schema Definition Format | **Locked:** Use **Pydantic v2** models + auto-exported **JSON Schema** (`schema/weather_snapshot.schema.json`) rather than Protobuf or Thrift. Scope concrete `WeatherSnapshot` fields in Phase 5 after Phases 2–4 confirm real upstream payloads. |
+| D3 | 2026-12-26 | Update Cadence & Git Publishing | **Locked:** Start at **hourly** runs/commits (~24 commits/day) and revisit 15-minute cadence later if needed. Publish `weather.json` to its **own dedicated public GitHub repo that also hosts the static web client (GitHub Pages)** — keeps hourly commits out of the source repo and makes `./weather.json` same-origin (no CORS issues). |
+| D4 | 2026-12-26 | Diff-Friendly Static Format & UTC Convention | **Locked:** Pretty-printed JSON (`indent=2`, deterministic key order, sorted arrays, rounded floats, trailing newline). **All internal data and all JSON timestamps use ISO-8601 UTC (`...Z`).** SNOTEL timestamps (no offset, fixed PST `UTC-8` year-round with no DST) must be explicitly converted from `UTC-8` to UTC; thin clients convert UTC to local time for display. |
+| D5 | 2026-12-26 | Current Weather Source Priority & CWOP | **Locked:** **Open-Meteo (`elevation=1308`)** is primary for current weather. Because the site sits in a full-sun clearing, start with Open-Meteo's raw `apparent_temperature` (includes shortwave solar radiation) and retain full solar/heat telemetry (`uv_index`, `uv_index_clear_sky`, `shortwave_radiation`, `direct_radiation`, `direct_normal_irradiance`, `wet_bulb_temperature_2m`) for future summer analysis rather than writing a custom formula now. `cwop/` (`GW3895`/`G3895`) probes for any recent/stale point first; if offline, test live wire format against an active WA CWOP station before finalizing mocks. |
+| D6 | 2026-12-26 | Aurora & Astronomical Scope | **Locked:** Skip eclipses (well-publicized years ahead). Focus on short-notice **NOAA SWPC aurora** (core: `Kp`, `noaa-scales`, `alerts`; best-effort with explicit error propagation into `SourceStatus.sub_sources` for `ovation_aurora_latest.json` and RTSW `Bz`/speed so UIs render any sub-feed errors visibly) + simplified embedded IMO/IAU MDC **meteor showers** with external link-out URLs (no automated calls to small third-party sites like `meteorshowercal.com`) + `astral` twilight/moon windows. Tag all simplifications explicitly in `astronomy/README.md`. |
+| D7 | 2026-12-26 | SNOTEL SQLite, Daily Default & Pi Zero 2 W | **Locked:** Target hardware is **Raspberry Pi Zero 2 W** (64-bit OS, 512 MB RAM). Support both **`DAILY` and `HOURLY`** SNOTEL storage/summaries optionally, defaulting to **`DAILY`** for this project so the historical SQLite DB stays tiny and fast while still providing day-of-year historical medians/percentiles (and stateless mode works when no DB is attached). |
+| D8 | 2026-12-26 | Partial-Failure Invariant & Pass Alerts | **Locked:** **Partial failures must never abort the overall collection or publishing process** — every source, NWS zone (`WAZ523`/`WAZ048`), and sub-feed is isolated with structured error propagation for UIs. Defer WSDOT Blewett Pass road/traction/closure alerts (not primary weather) and NWAC avalanche danger to **Phase 9 (final enhancement)**. |
