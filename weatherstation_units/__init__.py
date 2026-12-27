@@ -28,6 +28,34 @@ CANONICAL_METRIC_UNITS: dict[str, str] = {
     "percentage": "%",
 }
 
+CARDINAL_DIRECTIONS: tuple[str, ...] = (
+    "N",
+    "NNE",
+    "NE",
+    "ENE",
+    "E",
+    "ESE",
+    "SE",
+    "SSE",
+    "S",
+    "SSW",
+    "SW",
+    "WSW",
+    "W",
+    "WNW",
+    "NW",
+    "NNW",
+)
+
+
+def degrees_to_cardinal(degrees: float | int | None) -> str | None:
+    """Convert an azimuth/wind direction in degrees into a 16-point compass cardinal."""
+    if degrees is None:
+        return None
+    normalized = _finite_float(degrees, "Direction") % 360.0
+    index = int((normalized + 11.25) // 22.5) % 16
+    return CARDINAL_DIRECTIONS[index]
+
 
 def _finite_float(value: float | int, label: str) -> float:
     numeric = float(value)
@@ -312,6 +340,7 @@ class Pressure:
 
 __all__ = [
     "CANONICAL_METRIC_UNITS",
+    "CARDINAL_DIRECTIONS",
     "HPA_PER_INHG",
     "METERS_PER_FOOT",
     "METERS_PER_INCH",
@@ -322,4 +351,5 @@ __all__ = [
     "Pressure",
     "Speed",
     "Temperature",
+    "degrees_to_cardinal",
 ]

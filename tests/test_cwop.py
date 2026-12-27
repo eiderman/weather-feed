@@ -6,7 +6,6 @@ import httpx
 import pytest
 
 from weatherstation.cwop import (
-    degrees_to_cardinal,
     derive_madis_station_id,
     fetch_cwop_observation,
 )
@@ -45,15 +44,7 @@ def _nws_obs_payload(
     }
 
 
-def test_helpers_cardinal_and_madis_id() -> None:
-    assert degrees_to_cardinal(None) is None
-    assert degrees_to_cardinal(0) == "N"
-    assert degrees_to_cardinal(359) == "N"
-    assert degrees_to_cardinal(90) == "E"
-    assert degrees_to_cardinal(112) == "ESE"
-    assert degrees_to_cardinal(245) == "WSW"
-    assert degrees_to_cardinal(290) == "WNW"
-
+def test_derive_madis_station_id() -> None:
     assert derive_madis_station_id("GW3895") == "G3895"
     assert derive_madis_station_id("cw4887") == "C4887"
     assert derive_madis_station_id("G3895") == "G3895"

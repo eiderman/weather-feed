@@ -8,29 +8,11 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from weatherstation_nws import NWSAPIError, NWSClient, StationObservation
-from weatherstation_units import Length, Pressure, Speed, Temperature
+from weatherstation_units import Length, Pressure, Speed, Temperature, degrees_to_cardinal
 
 ObservationStatus = Literal["active", "stale", "offline"]
 
 _CWOP_LETTER_W_RE = re.compile(r"^([A-G])W(\d{4})$", re.IGNORECASE)
-_CARDINAL_DIRECTIONS: tuple[str, ...] = (
-    "N",
-    "NNE",
-    "NE",
-    "ENE",
-    "E",
-    "ESE",
-    "SE",
-    "SSE",
-    "S",
-    "SSW",
-    "SW",
-    "WSW",
-    "W",
-    "WNW",
-    "NW",
-    "NNW",
-)
 
 
 def derive_madis_station_id(station_id: str) -> str:
@@ -40,15 +22,6 @@ def derive_madis_station_id(station_id: str) -> str:
     if match:
         return f"{match.group(1)}{match.group(2)}"
     return cleaned
-
-
-def degrees_to_cardinal(degrees: float | None) -> str | None:
-    """Convert a wind direction in degrees [0, 360) into a 16-point compass cardinal."""
-    if degrees is None:
-        return None
-    normalized = float(degrees) % 360.0
-    index = int((normalized + 11.25) // 22.5) % 16
-    return _CARDINAL_DIRECTIONS[index]
 
 
 @dataclass(frozen=True, slots=True)
