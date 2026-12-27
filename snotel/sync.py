@@ -27,6 +27,7 @@ from .client import (
 )
 
 DEFAULT_SUMMARY_ELEMENTS: tuple[str, ...] = ("SNWD", "WTEQ", "TOBS", "TMAX", "TMIN", "PREC")
+REJECTED_QC_FLAGS: frozenset[str] = frozenset({"S", "R"})
 
 ELEMENT_COLUMN_MAP: dict[str, str] = {
     "WTEQ": "wteq",
@@ -423,9 +424,10 @@ class SnotelSQLiteStore:
             for column in target_columns:
                 if column not in OBSERVATION_COLUMNS:
                     continue
+                element_code = column.upper()
                 rows = conn.execute(
                     f"""
-                    SELECT id, {column}
+                    SELECT id, {column}, qc_flags_json
                     FROM snotel_observations
                     WHERE station_triplet = ? AND duration = ?
                     ORDER BY end_date
@@ -434,11 +436,16 @@ class SnotelSQLiteStore:
                 ).fetchall()
                 ids = [row[0] for row in rows]
                 vals = [row[1] for row in rows]
+                qc_dicts = [self._json_load(row[2]) for row in rows]
                 to_null: list[int] = []
                 min_abs_diff = OUTLIER_MIN_ABS_DIFF.get(column, 0.0)
 
                 for idx, value in enumerate(vals):
                     if value is None:
+                        continue
+                    qc_flag = qc_dicts[idx].get(element_code)
+                    if isinstance(qc_flag, str) and qc_flag.strip().upper() in REJECTED_QC_FLAGS:
+                        to_null.append(ids[idx])
                         continue
                     numeric = float(value)
                     if numeric in HARD_OUTLIER_SENTINELS:
@@ -1177,8 +1184,10 @@ def _round_clean(value: float | None, ndigits: int = 2) -> float | None:
     return 0.0 if rounded == 0.0 else rounded
 
 
-def _is_valid_value(column: str, value: float | None) -> bool:
+def _is_valid_value(column: str, value: float | None, qc_flag: str | None = None) -> bool:
     if value is None:
+        return False
+    if isinstance(qc_flag, str) and qc_flag.strip().upper() in REJECTED_QC_FLAGS:
         return False
     numeric = float(value)
     if math.isnan(numeric) or math.isinf(numeric) or numeric in HARD_OUTLIER_SENTINELS:
@@ -1270,6 +1279,7 @@ def _summarize_rows(
             float | None,
             float | None,
             float | None,
+            dict[str, Any],
         ]
     ],
     historical_comparison: HistoricalComparison | None = None,
@@ -1290,27 +1300,27 @@ def _summarize_rows(
     prcp_series: list[tuple[datetime, float]] = []
     latest_dt_utc: datetime | None = None
 
-    for dt_utc, snwd, wteq, tobs, tmax, tmin, prec, prcp in rows:
+    for dt_utc, snwd, wteq, tobs, tmax, tmin, prec, prcp, qc_flags in rows:
         has_valid = False
-        if _is_valid_value("snwd", snwd):
+        if _is_valid_value("snwd", snwd, qc_flags.get("SNWD")):
             snwd_series.append((dt_utc, float(snwd)))  # type: ignore[arg-type]
             has_valid = True
-        if _is_valid_value("wteq", wteq):
+        if _is_valid_value("wteq", wteq, qc_flags.get("WTEQ")):
             wteq_series.append((dt_utc, float(wteq)))  # type: ignore[arg-type]
             has_valid = True
-        if _is_valid_value("tobs", tobs):
+        if _is_valid_value("tobs", tobs, qc_flags.get("TOBS")):
             tobs_series.append((dt_utc, float(tobs)))  # type: ignore[arg-type]
             has_valid = True
-        if _is_valid_value("tmax", tmax):
+        if _is_valid_value("tmax", tmax, qc_flags.get("TMAX")):
             tmax_series.append((dt_utc, float(tmax)))  # type: ignore[arg-type]
             has_valid = True
-        if _is_valid_value("tmin", tmin):
+        if _is_valid_value("tmin", tmin, qc_flags.get("TMIN")):
             tmin_series.append((dt_utc, float(tmin)))  # type: ignore[arg-type]
             has_valid = True
-        if _is_valid_value("prec", prec):
+        if _is_valid_value("prec", prec, qc_flags.get("PREC")):
             prec_series.append((dt_utc, float(prec)))  # type: ignore[arg-type]
             has_valid = True
-        if _is_valid_value("prcp", prcp):
+        if _is_valid_value("prcp", prcp, qc_flags.get("PRCP")):
             prcp_series.append((dt_utc, float(prcp)))  # type: ignore[arg-type]
             has_valid = True
         if has_valid and (latest_dt_utc is None or dt_utc > latest_dt_utc):
@@ -1388,6 +1398,7 @@ def summarize_observations(
             row["tmin"],
             row["prec"],
             row["prcp"],
+            row["qc_flags_json"],
         )
         for row in aggregated
     ]
@@ -1429,7 +1440,7 @@ def _summarize_sqlite_sync(
 
         raw_recent = conn.execute(
             """
-            SELECT end_date, snwd, wteq, tobs, tmax, tmin, prec, prcp
+            SELECT end_date, snwd, wteq, tobs, tmax, tmin, prec, prcp, qc_flags_json
             FROM snotel_observations
             WHERE station_triplet = ? AND duration = ? AND end_date >= ?
             ORDER BY end_date ASC
@@ -1437,8 +1448,18 @@ def _summarize_sqlite_sync(
             (station_triplet, duration.value, cutoff),
         ).fetchall()
         recent_rows = [
-            (parse_snotel_timestamp(end_date), snwd, wteq, tobs, tmax, tmin, prec, prcp)
-            for end_date, snwd, wteq, tobs, tmax, tmin, prec, prcp in raw_recent
+            (
+                parse_snotel_timestamp(end_date),
+                snwd,
+                wteq,
+                tobs,
+                tmax,
+                tmin,
+                prec,
+                prcp,
+                SnotelSQLiteStore._json_load(qc_flags_json),
+            )
+            for end_date, snwd, wteq, tobs, tmax, tmin, prec, prcp, qc_flags_json in raw_recent
         ]
         summary = _summarize_rows(station_triplet=station_triplet, duration=duration, rows=recent_rows)
 
@@ -1448,7 +1469,7 @@ def _summarize_sqlite_sync(
             wy_start = f"{wy_start_year:04d}-10-01"
             prcp_rows = conn.execute(
                 """
-                SELECT end_date, prcp
+                SELECT end_date, prcp, qc_flags_json
                 FROM snotel_observations
                 WHERE station_triplet = ? AND duration = ? AND end_date >= ? AND prcp IS NOT NULL
                 """,
@@ -1456,8 +1477,8 @@ def _summarize_sqlite_sync(
             ).fetchall()
             valid_prcp = [
                 float(val)
-                for end_date, val in prcp_rows
-                if _is_valid_value("prcp", val)
+                for end_date, val, qc_flags_json in prcp_rows
+                if _is_valid_value("prcp", val, SnotelSQLiteStore._json_load(qc_flags_json).get("PRCP"))
                 and date(wy_start_year, 10, 1) <= parse_snotel_timestamp(end_date).astimezone(SNOTEL_FIXED_PST).date() <= latest_pst_date
             ]
             if valid_prcp:
@@ -1475,7 +1496,7 @@ def _summarize_sqlite_sync(
         placeholders = ",".join("?" for _ in matching_mm_dd)
         hist_rows = conn.execute(
             f"""
-            SELECT end_date, snwd, wteq, prec
+            SELECT end_date, snwd, wteq, prec, qc_flags_json
             FROM snotel_observations
             WHERE station_triplet = ?
               AND duration = ?
@@ -1488,7 +1509,7 @@ def _summarize_sqlite_sync(
     wteq_by_year: dict[int, list[tuple[bool, float]]] = defaultdict(list)
     prec_by_year: dict[int, list[tuple[bool, float]]] = defaultdict(list)
 
-    for end_date, snwd, wteq, prec in hist_rows:
+    for end_date, snwd, wteq, prec, qc_flags_json in hist_rows:
         try:
             obs_pst = parse_snotel_timestamp(end_date).astimezone(SNOTEL_FIXED_PST)
         except ValueError:
@@ -1496,12 +1517,13 @@ def _summarize_sqlite_sync(
         cohort = _cohort_year(obs_pst.date(), latest_pst_date, window_days)
         if cohort is None or cohort == latest_pst_date.year:
             continue
+        qc_flags = SnotelSQLiteStore._json_load(qc_flags_json)
         is_midnight = obs_pst.hour == 0 and obs_pst.minute == 0
-        if _is_valid_value("snwd", snwd):
+        if _is_valid_value("snwd", snwd, qc_flags.get("SNWD")):
             snwd_by_year[cohort].append((is_midnight, float(snwd)))
-        if _is_valid_value("wteq", wteq):
+        if _is_valid_value("wteq", wteq, qc_flags.get("WTEQ")):
             wteq_by_year[cohort].append((is_midnight, float(wteq)))
-        if _is_valid_value("prec", prec):
+        if _is_valid_value("prec", prec, qc_flags.get("PREC")):
             prec_by_year[cohort].append((is_midnight, float(prec)))
 
     snwd_stats = _build_metric_stats(

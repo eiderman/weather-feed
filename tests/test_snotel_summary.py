@@ -25,6 +25,7 @@ def _obs(
     value: float | None,
     *,
     duration: Duration = Duration.DAILY,
+    qc_flag: str | None = None,
 ) -> SnotelObservation:
     return SnotelObservation(
         station_triplet=triplet,
@@ -34,6 +35,7 @@ def _obs(
         start_date=parse_snotel_timestamp(stamp),
         end_date=parse_snotel_timestamp(stamp),
         value=value,
+        qc_flag=qc_flag,
     )
 
 
@@ -338,5 +340,36 @@ def test_replace_and_update_daily_history(tmp_path: Path, monkeypatch) -> None:
         assert summary.snwd_in == 35.0
         assert summary.deltas.snwd_24h_in == 3.0
         assert summary.deltas.snwd_48h_in == 5.0
+
+    asyncio.run(_run())
+
+
+def test_qc_flags_s_and_r_filtered_in_summary_and_null_outliers(tmp_path: Path) -> None:
+    async def _run() -> None:
+        triplet = "352:WA:SNTL"
+        db_path = tmp_path / "qc_filter.sqlite"
+        store = SnotelSQLiteStore(db_path)
+        await store.initialize()
+
+        obs = [
+            _obs(triplet, "SNWD", "2026-02-20", 30.0, qc_flag="V"),
+            _obs(triplet, "SNWD", "2026-02-21", 95.0, qc_flag="S"),  # suspect -> ignored
+            _obs(triplet, "WTEQ", "2026-02-20", 10.0, qc_flag="E"),  # edited -> kept
+            _obs(triplet, "WTEQ", "2026-02-21", 40.0, qc_flag="R"),  # rejected -> ignored
+        ]
+        # Stateless summary filters S/R
+        stateless = summarize_observations(triplet, obs, duration=Duration.DAILY)
+        assert stateless.snwd_in == 30.0
+        assert stateless.wteq_in == 10.0
+
+        # SQLite summary filters S/R before outlier cleanup
+        await store.upsert_observations(obs)
+        db_summary = await store.get_summary(triplet, duration=Duration.DAILY)
+        assert db_summary.snwd_in == 30.0
+        assert db_summary.wteq_in == 10.0
+
+        # null_outliers nulls S/R rows in SQLite
+        nulled = await store.null_outliers(station_triplet=triplet, duration="DAILY", columns=["snwd", "wteq"])
+        assert nulled == {"snwd": 1, "wteq": 1}
 
     asyncio.run(_run())
