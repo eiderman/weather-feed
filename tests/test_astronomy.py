@@ -416,6 +416,14 @@ def test_fetch_astronomy_snapshot_end_to_end() -> None:
         assert snap.fetched_at == FIXED_NOW
         assert snap.sun_moon.local_date == date(2026, 12, 27)
         assert len(snap.upcoming_darkness_windows) == 4
+        assert len(snap.upcoming_lunar_times) == 3
+        assert [lt.local_date for lt in snap.upcoming_lunar_times] == [
+            date(2026, 12, 27),
+            date(2026, 12, 28),
+            date(2026, 12, 29),
+        ]
+        assert all(lt.moonrise is not None and lt.moonrise.tzinfo == timezone.utc for lt in snap.upcoming_lunar_times)
+        assert all(lt.moonset is not None and lt.moonset.tzinfo == timezone.utc for lt in snap.upcoming_lunar_times)
         assert snap.aurora is not None
         assert snap.aurora.observed_kp == 5.33
         qua = next(s for s in snap.meteor_showers if s.code == "QUA")

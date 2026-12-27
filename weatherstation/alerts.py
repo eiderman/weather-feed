@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .config import SiteConfig
 from .formatting import round_opt
 from .schema import (
     AirQualitySection,
@@ -17,7 +16,6 @@ from .schema import (
     DarknessWindowItem,
     ForecastSection,
     HourlyForecastItem,
-    SnowpackSection,
     SyntheticAlert,
     SyntheticAlertSeverity,
     WeatherSnapshot,
@@ -81,13 +79,7 @@ class AlertThresholds:
     heat_watch_temp_with_uv_c: float = 32.2  # 90°F
     heat_watch_uv_index_min: float = 10.0
 
-    # 4. Snow Level / Accumulation (mm, NWS periods)
-    snow_min_24h_mm: float = 25.4  # 1 inch
-    snow_watch_24h_mm: float = 152.4  # 6 inches
-    snow_watch_combined_24h_mm: float = 101.6  # 4 inches when NWS snow-level also triggers
-    snow_nws_max_periods: int = 4  # ~48h near-term NWS zone periods
-
-    # 5. Wildfire Smoke / Air Quality (US AQI, µg/m³)
+    # 4. Wildfire Smoke / Air Quality (US AQI, µg/m³)
     aq_us_aqi_min: float = 101.0
     aq_pm2_5_min_ugm3: float = 35.5
     aq_watch_us_aqi_min: float = 151.0
@@ -308,6 +300,7 @@ def _evaluate_aurora_for_window(
         id="aurora-viewing",
         category="aurora",
         severity=severity,
+        tone="opportunity",
         title=title,
         summary=summary,
         valid_from_utc=darkness.start_utc,
@@ -460,6 +453,7 @@ def evaluate_meteor_shower_alerts(
                 id=f"meteor-shower-{shower.code.lower()}",
                 category="meteor_shower",
                 severity=severity,
+                tone="opportunity",
                 title=title,
                 summary=summary,
                 valid_from_utc=darkness.start_utc,
@@ -527,130 +521,7 @@ def evaluate_heat_solar_alert(
         id="high-elevation-heat-solar",
         category="heat_solar",
         severity=severity,
-        title=title,
-        summary=summary,
-        valid_from_utc=generated_at_utc,
-        valid_until_utc=None,
-        metrics=metrics,
-    )
-
-
-def evaluate_snow_level_alert(
-    *,
-    config: SiteConfig,
-    forecast: ForecastSection,
-    current: CurrentConditions,
-    snowpack: SnowpackSection | None,
-    now_utc: datetime,
-    generated_at_utc: str,
-    thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
-) -> SyntheticAlert | None:
-    """Evaluate Snow Level / Accumulation rule (NWS zones + Open-Meteo 24h + SNOTEL delta)."""
-    threshold_m = float(config.snow_level_threshold_m)
-
-    # 1. NWS zone forecast near-term snow-level mentions <= threshold
-    nws_matched_zones: list[str] = []
-    nws_min_snow_level_m: float | None = None
-    nws_accumulations: list[str] = []
-    for zone_id in sorted(forecast.nws_zones.keys()):
-        zone_fc = forecast.nws_zones[zone_id]
-        zone_hit = False
-        for period in zone_fc.periods[: thresholds.snow_nws_max_periods]:
-            if period.snow_level_min_m is not None and period.snow_level_min_m <= threshold_m:
-                zone_hit = True
-                if nws_min_snow_level_m is None or period.snow_level_min_m < nws_min_snow_level_m:
-                    nws_min_snow_level_m = period.snow_level_min_m
-                for acc in period.snow_accumulation_mentions:
-                    if acc not in nws_accumulations:
-                        nws_accumulations.append(acc)
-        if zone_hit:
-            nws_matched_zones.append(zone_id)
-
-    # 2. Open-Meteo 24h snowfall >= 25.4 mm with freezing level <= threshold
-    window_start = now_utc - timedelta(hours=1)
-    window_end = now_utc + timedelta(hours=24)
-    om_snowfall_24h_mm = 0.0
-    om_has_snowfall_data = False
-    om_freezing_levels: list[float] = []
-    for pt in forecast.open_meteo_hourly:
-        pt_time = _parse_utc(pt.time_utc)
-        if pt_time is None or not (window_start <= pt_time < window_end):
-            continue
-        if pt.snowfall is not None:
-            om_snowfall_24h_mm += pt.snowfall
-            om_has_snowfall_data = True
-        if pt.freezing_level_height is not None:
-            om_freezing_levels.append(pt.freezing_level_height)
-
-    om_min_freezing_m: float | None = (
-        min(om_freezing_levels)
-        if om_freezing_levels
-        else current.freezing_level_height
-    )
-    om_triggered = (
-        om_has_snowfall_data
-        and om_snowfall_24h_mm >= thresholds.snow_min_24h_mm
-        and om_min_freezing_m is not None
-        and om_min_freezing_m <= threshold_m
-    )
-
-    if not nws_matched_zones and not om_triggered:
-        return None
-
-    is_watch = (
-        om_triggered and om_snowfall_24h_mm >= thresholds.snow_watch_24h_mm
-    ) or (
-        bool(nws_matched_zones)
-        and om_triggered
-        and om_snowfall_24h_mm >= thresholds.snow_watch_combined_24h_mm
-    )
-    severity: SyntheticAlertSeverity = "watch" if is_watch else "advisory"
-    title = f"{config.site_name} Snow Level / Accumulation"
-
-    summary_parts: list[str] = []
-    if nws_matched_zones and nws_min_snow_level_m is not None:
-        summary_parts.append(
-            f"NWS zones ({', '.join(nws_matched_zones)}) forecast snow levels down to {nws_min_snow_level_m:.0f} m"
-        )
-    if om_triggered and om_min_freezing_m is not None:
-        summary_parts.append(
-            f"Open-Meteo forecasts {om_snowfall_24h_mm:.1f} mm snowfall over 24h "
-            f"(min freezing level {om_min_freezing_m:.0f} m)"
-        )
-
-    snotel_delta_24h_m = snowpack.deltas.snow_depth_24h if snowpack is not None else None
-    snotel_depth_m = (
-        snowpack.snotel_current.snow_depth
-        if snowpack is not None and snowpack.snotel_current is not None
-        else None
-    )
-    if snotel_delta_24h_m is not None:
-        summary_parts.append(f"SNOTEL 24h snow depth change {snotel_delta_24h_m:+.3f} m")
-
-    summary = "; ".join(summary_parts) + "."
-
-    metrics: dict[str, Any] = {
-        "snow_level_threshold_m": config.snow_level_threshold_m,
-    }
-    if nws_matched_zones:
-        metrics["nws_zones"] = nws_matched_zones
-    if nws_min_snow_level_m is not None:
-        metrics["nws_min_snow_level_m"] = round_opt(nws_min_snow_level_m, 1)
-    if nws_accumulations:
-        metrics["nws_accumulation_mentions"] = nws_accumulations
-    if om_has_snowfall_data:
-        metrics["open_meteo_snowfall_24h_mm"] = round_opt(om_snowfall_24h_mm, 1)
-    if om_min_freezing_m is not None:
-        metrics["open_meteo_min_freezing_level_m"] = round_opt(om_min_freezing_m, 1)
-    if snotel_delta_24h_m is not None:
-        metrics["snotel_snow_depth_24h_m"] = snotel_delta_24h_m
-    if snotel_depth_m is not None:
-        metrics["snotel_snow_depth_m"] = snotel_depth_m
-
-    return SyntheticAlert(
-        id="snow-level-accumulation",
-        category="snow_level",
-        severity=severity,
+        tone="hazard",
         title=title,
         summary=summary,
         valid_from_utc=generated_at_utc,
@@ -704,6 +575,7 @@ def evaluate_air_quality_alert(
         id="wildfire-smoke-air-quality",
         category="air_quality",
         severity=severity,
+        tone="hazard",
         title=title,
         summary=summary,
         valid_from_utc=air_quality.observed_at_utc or generated_at_utc,
@@ -714,10 +586,8 @@ def evaluate_air_quality_alert(
 
 def evaluate_synthetic_alerts(
     *,
-    config: SiteConfig,
     current: CurrentConditions,
     forecast: ForecastSection,
-    snowpack: SnowpackSection | None = None,
     air_quality: AirQualitySection | None = None,
     aurora: AuroraSection | None = None,
     astronomy: AstronomySection | None = None,
@@ -763,18 +633,6 @@ def evaluate_synthetic_alerts(
     if heat_alert is not None:
         results.append(heat_alert)
 
-    snow_alert = evaluate_snow_level_alert(
-        config=config,
-        forecast=forecast,
-        current=current,
-        snowpack=snowpack,
-        now_utc=resolved_now,
-        generated_at_utc=generated_at_utc,
-        thresholds=thresholds,
-    )
-    if snow_alert is not None:
-        results.append(snow_alert)
-
     aq_alert = evaluate_air_quality_alert(
         air_quality=air_quality,
         generated_at_utc=generated_at_utc,
@@ -789,28 +647,13 @@ def evaluate_synthetic_alerts(
 
 def evaluate_snapshot_alerts(
     snapshot: WeatherSnapshot,
-    config: SiteConfig | None = None,
     *,
     thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
 ) -> list[SyntheticAlert]:
     """Convenience helper to evaluate synthetic alerts directly from a WeatherSnapshot."""
-    cfg = config or SiteConfig(
-        site_name=snapshot.location.name,
-        latitude=snapshot.location.latitude,
-        longitude=snapshot.location.longitude,
-        elevation_m=snapshot.location.elevation,
-        timezone=snapshot.location.timezone,
-        nws_alert_zones=tuple(snapshot.location.nws_alert_zones),
-        nws_snow_zones=tuple(snapshot.location.nws_snow_zones),
-        snotel_triplet=snapshot.location.snotel_triplet,
-        cwop_station_id=snapshot.location.cwop_station_id,
-        madis_station_id=snapshot.location.madis_station_id,
-    )
     return evaluate_synthetic_alerts(
-        config=cfg,
         current=snapshot.current,
         forecast=snapshot.forecast,
-        snowpack=snapshot.snowpack,
         air_quality=snapshot.air_quality,
         aurora=snapshot.aurora,
         astronomy=snapshot.astronomy,

@@ -10,6 +10,7 @@ from weatherstation_units import Length
 from .celestial import (
     compute_darkness_window_for_date,
     compute_darkness_windows,
+    compute_lunar_times,
     compute_sun_moon,
     moon_illumination_from_phase,
     moon_phase_name,
@@ -34,6 +35,7 @@ from .models import (
     DarknessWindow,
     GeomagneticAlert,
     KpForecastPoint,
+    LunarDayTimes,
     MeteorShowerEvent,
     OvationSummary,
     SolarWindSummary,
@@ -90,6 +92,14 @@ async def fetch_astronomy_snapshot(
         elevation=elevation,
         tz_name=tz_name,
     )
+    upcoming_lunar = compute_lunar_times(
+        latitude,
+        longitude,
+        sun_moon.local_date,
+        days=3,
+        elevation=elevation,
+        tz_name=tz_name,
+    )
     showers = get_meteor_showers(
         sun_moon.local_date,
         upcoming_days=upcoming_shower_days,
@@ -128,6 +138,7 @@ async def fetch_astronomy_snapshot(
         aurora=aurora,
         meteor_showers=showers,
         upcoming_darkness_windows=upcoming_darkness,
+        upcoming_lunar_times=upcoming_lunar,
     )
 
 

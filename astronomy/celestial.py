@@ -17,7 +17,7 @@ from astral.sun import sunset as astral_sunset
 
 from weatherstation_units import Length
 
-from .models import DarknessKind, DarknessWindow, SunMoonWindow
+from .models import DarknessKind, DarknessWindow, LunarDayTimes, SunMoonWindow
 
 CIVIL_DEPRESSION = 6.0
 NAUTICAL_DEPRESSION = 12.0
@@ -244,3 +244,34 @@ def compute_darkness_windows(
         if window is not None:
             windows.append(window)
     return tuple(windows)
+
+
+def compute_lunar_times(
+    latitude: float,
+    longitude: float,
+    start_date: date,
+    *,
+    days: int = 3,
+    elevation: Length | float | int = 0.0,
+    tz_name: str = "America/Los_Angeles",
+) -> tuple[LunarDayTimes, ...]:
+    """Compute consecutive local-date UTC moonrise/moonset times starting on start_date."""
+    if days <= 0:
+        return ()
+    tz = ZoneInfo(tz_name)
+    observer = Observer(
+        latitude=latitude,
+        longitude=longitude,
+        elevation=_elevation_meters(elevation),
+    )
+    items: list[LunarDayTimes] = []
+    for offset in range(days):
+        d = start_date + timedelta(days=offset)
+        items.append(
+            LunarDayTimes(
+                local_date=d,
+                moonrise=_safe_moon_event(astral_moonrise, observer, target_date=d, tz=tz),
+                moonset=_safe_moon_event(astral_moonset, observer, target_date=d, tz=tz),
+            )
+        )
+    return tuple(items)

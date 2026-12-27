@@ -16,6 +16,7 @@ from astronomy import (
     SWPCClient,
     compute_darkness_window_for_date,
     compute_darkness_windows,
+    compute_lunar_times,
     compute_sun_moon,
     fetch_astronomy_snapshot,
     get_meteor_showers,
@@ -47,6 +48,7 @@ from .schema import (
     HourlyForecastItem,
     KpForecastItem,
     LocationInfo,
+    LunarTimesItem,
     MeteorShowerItem,
     OvationSummaryItem,
     ResolvedMetric,
@@ -426,10 +428,19 @@ def _convert_astronomy(
     upcoming_darkness_items = [
         item for win in darkness_windows if (item := _convert_darkness_window(win)) is not None
     ]
+    upcoming_lunar_items = [
+        LunarTimesItem(
+            local_date=lt.local_date.isoformat(),
+            moonrise_utc=to_utc_iso(lt.moonrise),
+            moonset_utc=to_utc_iso(lt.moonset),
+        )
+        for lt in snapshot.upcoming_lunar_times
+    ]
 
     return aurora_section, AstronomySection(
         sun_moon=sun_moon_item,
         upcoming_darkness_windows=upcoming_darkness_items,
+        upcoming_lunar_times=upcoming_lunar_items,
         meteor_showers=showers,
     )
 
@@ -1080,6 +1091,14 @@ async def _fetch_astronomy_bundle(
             elevation=astro_elevation,
             tz_name=config.timezone,
         )
+        upcoming_lunar = compute_lunar_times(
+            config.latitude,
+            config.longitude,
+            sun_moon.local_date,
+            days=3,
+            elevation=astro_elevation,
+            tz_name=config.timezone,
+        )
         showers = get_meteor_showers(
             sun_moon.local_date,
             darkness_window=sun_moon.darkness_window,
@@ -1097,6 +1116,7 @@ async def _fetch_astronomy_bundle(
             aurora=None,
             meteor_showers=showers,
             upcoming_darkness_windows=upcoming_darkness,
+            upcoming_lunar_times=upcoming_lunar,
         )
 
     if not config.enable_aurora:
@@ -1514,10 +1534,8 @@ async def build_weather_snapshot(
         open_meteo_daily=open_meteo_daily,
     )
     synthetic_alerts = evaluate_synthetic_alerts(
-        config=cfg,
         current=current_conditions,
         forecast=forecast_section,
-        snowpack=snowpack_section,
         air_quality=air_quality_section,
         aurora=aurora_section,
         astronomy=astronomy_section,
