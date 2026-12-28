@@ -1,0 +1,127 @@
+"""Tests for deploy/install.sh and deployment templates."""
+
+from __future__ import annotations
+
+import getpass
+import subprocess
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INSTALL_SCRIPT = REPO_ROOT / "deploy" / "install.sh"
+
+
+def _run_install(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(INSTALL_SCRIPT), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_install_dry_run_system_mode_uses_current_user_and_no_hardcoded_python(tmp_path: Path) -> None:
+    user = getpass.getuser()
+    env_file = tmp_path / "deploy.env"
+    data_dir = tmp_path / "data"
+    git_dir = tmp_path / "blewett_weather"
+    venv_dir = tmp_path / ".venv"
+
+    proc = _run_install(
+        "--dry-run",
+        "--env-file",
+        str(env_file),
+        "--data-dir",
+        str(data_dir),
+        "--git-repo-dir",
+        str(git_dir),
+        "--venv",
+        str(venv_dir),
+        "--user-agent",
+        "(test-app, test@example.com)",
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout
+
+    assert f"User={user}" in out
+    assert f"EnvironmentFile={env_file}" in out
+    assert f"ExecStart={venv_dir}/bin/python -m weatherstation.publish --push" in out
+    assert 'NWS_USER_AGENT="(test-app, test@example.com)"' in out
+    assert "OnCalendar=hourly" in out
+    assert "--python 3.12" not in out
+    assert "PrivateTmp=" not in out
+    assert "IOSchedulingClass=" not in out
+    assert "--allow-existing" in out or "-m venv" in out
+    assert not env_file.exists()
+
+
+def test_install_dry_run_rebuild_passes_clear(tmp_path: Path) -> None:
+    proc = _run_install(
+        "--dry-run",
+        "--rebuild",
+        "--systemd",
+        "none",
+        "--venv",
+        str(tmp_path / ".venv"),
+        "--env-file",
+        str(tmp_path / "deploy.env"),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "--clear" in proc.stdout
+
+
+def test_install_dry_run_user_mode_and_15min_cadence(tmp_path: Path) -> None:
+    proc = _run_install(
+        "--dry-run",
+        "--systemd",
+        "user",
+        "--cadence",
+        "15min",
+        "--no-push",
+        "--env-file",
+        str(tmp_path / "deploy.env"),
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout
+
+    assert "WantedBy=default.target" in out
+    assert "User=" not in out
+    assert "Group=" not in out
+    assert "OnCalendar=*:0/15" in out
+    assert "--skip-if-unchanged --heartbeat-minutes 60" in out
+    assert "--push" not in out
+
+
+def test_install_rejects_invalid_options() -> None:
+    bad_cadence = _run_install("--dry-run", "--cadence", "daily")
+    assert bad_cadence.returncode == 2
+
+    bad_systemd = _run_install("--dry-run", "--systemd", "invalid")
+    assert bad_systemd.returncode == 2
+
+
+def test_env_example_sources_cleanly_in_bash() -> None:
+    env_example = REPO_ROOT / "deploy" / ".env.example"
+    proc = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail; set -a; source "{env_example}"; printf "%s" "$NWS_USER_AGENT"'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "(old-blewett-weatherstation, you@example.com)"
+
+
+def test_deploy_and_readme_have_no_hardcoded_pi_or_python_312() -> None:
+    files = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "deploy" / ".env.example",
+        REPO_ROOT / "deploy" / "crontab.example",
+        REPO_ROOT / "deploy" / "weatherstation-collect.service",
+        REPO_ROOT / "deploy" / "RASPBERRY_PI.md",
+        REPO_ROOT / "deploy" / "VERIFICATION_LOG.md",
+        INSTALL_SCRIPT,
+    ]
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert "/home/pi" not in text, f"Found hardcoded /home/pi in {path}"
+        assert "--python 3.12" not in text, f"Found hardcoded --python 3.12 in {path}"

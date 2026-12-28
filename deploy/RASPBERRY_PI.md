@@ -1,60 +1,55 @@
 # Raspberry Pi Zero 2 W Deployment Guide
 
-Concise setup guide for running the hourly `weatherstation.publish` collector on a **Raspberry Pi Zero 2 W** (512 MB RAM) and publishing `weather.json` to a dedicated public GitHub Pages repository.
+Concise setup guide for running the hourly `weatherstation.publish` collector on a **Raspberry Pi Zero 2 W** (512 MB RAM) and publishing `weather.json` to `eiderman/blewett_weather` (GitHub Pages).
 
 ## 1. OS & Hardware Notes
 
-- **Use 64-bit Raspberry Pi OS Lite (`aarch64` / Bookworm or newer).** Prebuilt `pydantic-core` wheels are published for `manylinux_aarch64`, avoiding slow/OOM Rust builds on 512 MB RAM.
+- **Use 64-bit Raspberry Pi OS Lite (`aarch64` / Bookworm or Trixie, Python 3.10–3.13+).** Prebuilt `pydantic-core` wheels are published for `manylinux_aarch64`, avoiding slow/OOM Rust builds on 512 MB RAM.
 - **Keep SD writes and memory lean:**
   - Use `SNOTEL_DURATION=daily` (default) so the local SNOTEL historical SQLite database stays ~14–15 MB instead of ~420 MB for hourly history.
   - The publisher writes `weather.json` atomically (`tmp` + `os.replace`) and uses an exclusive non-blocking `flock` lockfile to prevent overlapping runs.
   - Ensure at least 512 MB of swap is configured if installing Python packages for the first time.
 
-## 2. Install `uv` and the Project
+## 2. Quick Build & Install (`deploy/install.sh`)
 
 ```bash
-sudo apt-get update && sudo apt-get install -y git curl
+sudo apt-get update && sudo apt-get install -y git curl python3-venv
+# Optional (faster installs): install uv
 curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.local/bin/env
 
-git clone https://github.com/<you>/WeatherStation.git ~/WeatherStation
-cd ~/WeatherStation
-uv venv .venv --python 3.12
-uv pip install --python .venv/bin/python -e .
+git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
+cd ~/weatherstation
+
+# Preview what will be built and rendered for $USER (no changes made):
+./deploy/install.sh --dry-run
+
+# Build .venv (uses system Python, e.g. 3.13), generate deploy/.env,
+# bootstrap the DAILY SNOTEL SQLite DB, and install + enable the hourly systemd timer:
+./deploy/install.sh \
+  --user-agent "(old-blewett-weatherstation, you@example.com)" \
+  --bootstrap-snotel
 ```
 
-## 3. Bootstrap the Local SNOTEL `DAILY` SQLite Database (One-Time)
+Useful `deploy/install.sh` flags (run `./deploy/install.sh --help` for the full list):
+- `--user USER` / `--group GROUP` — override target account (defaults to `$SUDO_USER` or `$USER`).
+- `--python BIN_OR_VER` — pick a specific Python binary/version (defaults to system `python3` / `uv` default; never hardcodes 3.12).
+- `--systemd system|user|none` — install system units in `/etc/systemd/system` (default), rootless user units in `~/.config/systemd/user`, or skip systemd.
+- `--cadence hourly|15min` — switch between hourly (default) and 15-minute (`--skip-if-unchanged --heartbeat-minutes 60`).
+- `--dev` — also install `pytest`.
+- `--no-enable` / `--no-push` — install without enabling the timer or without `--push`.
 
-This downloads ~46 years of daily Blewett Pass (`352:WA:SNTL`) history (~15 MB, ~20 seconds) so every published snapshot includes historical day-of-year snowpack medians and percentiles:
+## 3. Dedicated Public GitHub Pages Repo & Deploy Key
 
-```bash
-mkdir -p ~/weatherstation-data
-~/WeatherStation/.venv/bin/python -c '
-import asyncio
-from snotel import replace_history, clean_outliers
+Publish `weather.json` to `eiderman/blewett_weather` (`git@github.com:eiderman/blewett_weather.git`), which also serves the static web client on GitHub Pages (keeping hourly data commits out of the source code repo and making `./weather.json` same-origin with zero CORS issues):
 
-async def main():
-    db = "/home/pi/weatherstation-data/blewett_snotel_daily.sqlite"
-    await replace_history(db_path=db, station_triplet="352:WA:SNTL", duration="DAILY", user_agent="(old-blewett-weatherstation, you@example.com)")
-    await clean_outliers(db_path=db, station_triplet="352:WA:SNTL", duration="DAILY")
-
-asyncio.run(main())
-'
-```
-
-*(If you omit `SNOTEL_DB_PATH` in `deploy/.env`, the publisher still runs statelessly using live SNOTEL fetches without historical comparisons.)*
-
-## 4. Dedicated Public GitHub Pages Repo & Deploy Key
-
-Publish `weather.json` to a **separate public GitHub repository** that also serves the static web client on GitHub Pages (keeping hourly data commits out of the source code repo and making `./weather.json` same-origin with zero CORS issues):
-
-1. Use the dedicated public repo `eiderman/blewett_weather` (`git@github.com:eiderman/blewett_weather.git`) with GitHub Pages enabled from the `main` branch root.
+1. Enable GitHub Pages on `eiderman/blewett_weather` from the `main` branch root.
 2. Generate an SSH deploy key on the Pi (no passphrase):
    ```bash
    ssh-keygen -t ed25519 -C "pi-weatherstation-deploy" -f ~/.ssh/weatherstation_deploy -N ""
    cat ~/.ssh/weatherstation_deploy.pub
    ```
-3. Add the public key to the public Pages repo under **Settings -> Deploy keys** with **Allow write access** checked.
+3. Add the public key to `eiderman/blewett_weather` under **Settings -> Deploy keys** with **Allow write access** checked.
 4. Configure `~/.ssh/config` on the Pi:
    ```sshconfig
    Host github-weather-pages
@@ -70,12 +65,10 @@ Publish `weather.json` to a **separate public GitHub repository** that also serv
    git -C ~/blewett_weather config user.email "weatherstation-bot@users.noreply.github.com"
    ```
 
-## 5. Configure Environment & Smoke Test
+## 4. Smoke Test & Verify `systemd`
 
 ```bash
-cd ~/WeatherStation
-cp deploy/.env.example deploy/.env
-nano deploy/.env   # set real NWS_USER_AGENT and verify paths
+cd ~/weatherstation
 
 # Dry run (collects live data without writing files or touching Git)
 set -a && source deploy/.env && set +a
@@ -83,36 +76,24 @@ set -a && source deploy/.env && set +a
 
 # First real write, commit, and push
 .venv/bin/python -m weatherstation.publish --push
-```
 
-## 6. Enable the Hourly `systemd` Timer
-
-Adjust `User=`, `Group=`, and `/home/pi/...` paths in `deploy/weatherstation-collect.service` if your Pi username is not `pi`, then install:
-
-```bash
-sudo cp ~/WeatherStation/deploy/weatherstation-collect.service /etc/systemd/system/
-sudo cp ~/WeatherStation/deploy/weatherstation-collect.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now weatherstation-collect.timer
-```
-
-Check timer schedule and logs:
-
-```bash
+# Verify systemd timer & trigger an immediate run
 systemctl list-timers weatherstation-collect.timer
 sudo systemctl start weatherstation-collect.service
 journalctl -u weatherstation-collect.service -n 50 --no-pager
 ```
 
+*(If `systemctl start` fails with `result 'resources'`, run `journalctl -xeu weatherstation-collect.service` — this usually means `EnvironmentFile=` in the unit points to a missing path; re-run `./deploy/install.sh` to re-render the unit for your current user and checkout path.)*
+
 *(Prefer cron over `systemd`? See `deploy/crontab.example`.)*
 
-## 7. Forecast Verification Report (Optional)
+## 5. Forecast Verification Report (Optional)
 
 When `VERIFICATION_DB_PATH` is set in `deploy/.env`, each hourly run appends issued Open-Meteo and NWS forecasts alongside CWOP/SNOTEL ground-truth observations into a local append-only SQLite WAL database (zero indexes on the Pi, never committed to Git, and any logging error never blocks publishing `weather.json`). Inspect accuracy over the last 90 days at any time:
 
 ```bash
-~/WeatherStation/.venv/bin/python -m weatherstation.verification_log \
-  --db /home/pi/weatherstation-data/forecast_verification.sqlite --days 90
+~/weatherstation/.venv/bin/python -m weatherstation.verification_log \
+  --db "$HOME/weatherstation-data/forecast_verification.sqlite" --days 90
 ```
 
 For the full SQLite schema, safe Pi export steps, workstation indexing, and ad-hoc SQL analysis queries, see [deploy/VERIFICATION_LOG.md](VERIFICATION_LOG.md).

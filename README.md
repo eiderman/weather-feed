@@ -15,20 +15,31 @@ Async Python weather aggregator and data-source clients for mountain weather, sn
 
 Requires **Python 3.10+**.
 
-### Using `uv` (recommended)
+### Using `deploy/install.sh` (recommended on Linux / Raspberry Pi)
+
+Builds `.venv` using your system Python (3.10+, including Raspberry Pi OS Python 3.13) via `uv` or `python3 -m venv`, generates `deploy/.env` for `$USER`, and optionally installs/enables the hourly `systemd` timer:
 
 ```bash
-git clone https://github.com/<you>/WeatherStation.git
-cd WeatherStation
-uv venv .venv --python 3.12
+git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
+cd ~/weatherstation
+./deploy/install.sh --user-agent "(old-blewett-weatherstation, you@example.com)"
+# Use `--help` to see all options (--systemd system|user|none, --cadence, --bootstrap-snotel, --dev, --dry-run)
+```
+
+### Manual install with `uv`
+
+```bash
+git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
+cd ~/weatherstation
+uv venv .venv
 uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
-### Using `pip` + `venv`
+### Manual install with `pip` + `venv`
 
 ```bash
-git clone https://github.com/<you>/WeatherStation.git
-cd WeatherStation
+git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
+cd ~/weatherstation
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
@@ -42,7 +53,7 @@ pip install -e ".[dev]"
 
    ```bash
    cp deploy/.env.example deploy/.env
-   # Edit deploy/.env and set NWS_USER_AGENT=(your-app-name, you@example.com)
+   # Edit deploy/.env: set NWS_USER_AGENT="(your-app-name, you@example.com)" and expand $USER paths
    ```
 
 2. Collect a deterministic static JSON snapshot locally:
