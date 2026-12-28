@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
-from weatherstation.cwop import (
+from weatherstation.sources.nws.cwop import (
     derive_madis_station_id,
     fetch_cwop_observation,
 )

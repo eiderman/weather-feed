@@ -12,7 +12,8 @@ from typing import Any
 
 import pytest
 
-from weatherstation.config import SiteConfig
+from weatherstation.cli import main as cli_main
+from weatherstation.config import PublishConfig, SiteConfig, WeatherStationConfig
 from weatherstation.publish import run_publish
 from weatherstation.schema import (
     CurrentConditions,
@@ -30,7 +31,7 @@ from weatherstation.schema import (
     SnowpackSection,
     WeatherSnapshot,
 )
-from weatherstation.verification_log import (
+from weatherstation.verification import (
     ForecastRecord,
     ObservationRecord,
     VerificationLogStore,
@@ -38,8 +39,24 @@ from weatherstation.verification_log import (
     extract_observation_records,
     format_score_report,
     lead_bucket_for_hours,
-    main as verification_main,
 )
+
+
+def _verification_cli(argv: list[str]) -> int:
+    return cli_main(["verify", *argv])
+
+
+def _make_ver_config(out_path: Path, ver_db: Path) -> WeatherStationConfig:
+    return WeatherStationConfig(
+        site=SiteConfig(
+            name="Old Blewett Pass",
+            latitude=47.3482,
+            longitude=-120.6734,
+            elevation_m=1308,
+            timezone="America/Los_Angeles",
+        ),
+        publish=PublishConfig(output_path=out_path, verification_db_path=ver_db),
+    )
 
 
 def _make_full_snapshot(
@@ -436,7 +453,7 @@ def test_cli_report_table_and_json_output(tmp_path: Path, capsys: pytest.Capture
         ]
     )
 
-    exit_code = verification_main(["--db", str(db_path), "--days", "0"])
+    exit_code = _verification_cli(["--db", str(db_path), "--days", "0"])
     assert exit_code == 0
     table_out = capsys.readouterr().out
     assert "Forecast Verification Report (all time)" in table_out
@@ -444,7 +461,7 @@ def test_cli_report_table_and_json_output(tmp_path: Path, capsys: pytest.Capture
     assert "open_meteo" in table_out
     assert "+1.500" in table_out
 
-    exit_code_json = verification_main(["--db", str(db_path), "--days", "0", "--json"])
+    exit_code_json = _verification_cli(["--db", str(db_path), "--days", "0", "--json"])
     assert exit_code_json == 0
     parsed = json.loads(capsys.readouterr().out)
     assert len(parsed) == 1
@@ -455,7 +472,7 @@ def test_cli_report_table_and_json_output(tmp_path: Path, capsys: pytest.Capture
     # Empty/missing DB prints a clean message and exits 0
     empty_msg = format_score_report([], days=90)
     assert "No paired forecast/observation records found" in empty_msg
-    assert verification_main(["--db", str(tmp_path / "missing.sqlite")]) == 0
+    assert _verification_cli(["--db", str(tmp_path / "missing.sqlite")]) == 0
 
 
 def test_publish_logs_verification_and_survives_logging_failure(
@@ -473,9 +490,7 @@ def test_publish_logs_verification_and_survives_logging_failure(
     # Dry run must NOT create or touch the verification DB
     dry_res = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            verification_db=ver_db,
+            _make_ver_config(out_path, ver_db),
             dry_run=True,
             snapshot_builder=_builder,
         )
@@ -487,9 +502,7 @@ def test_publish_logs_verification_and_survives_logging_failure(
     # Normal run writes both weather.json and the verification DB
     ok_res = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            verification_db=ver_db,
+            _make_ver_config(out_path, ver_db),
             snapshot_builder=_builder,
         )
     )
@@ -508,9 +521,7 @@ def test_publish_logs_verification_and_survives_logging_failure(
     with caplog.at_level(logging.ERROR):
         fail_res = asyncio.run(
             run_publish(
-                output_path=out_path_2,
-                config=SiteConfig(),
-                verification_db=ver_db,
+                _make_ver_config(out_path_2, ver_db),
                 snapshot_builder=_builder,
             )
         )

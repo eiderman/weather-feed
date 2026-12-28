@@ -10,6 +10,8 @@ from typing import Any
 
 import httpx
 
+from weatherstation.http import request_with_retry
+
 from .exceptions import SWPCAPIError
 from .models import (
     AuroraSnapshot,
@@ -407,44 +409,19 @@ class SWPCClient:
         if self._owns_client:
             await self.client.aclose()
 
-    @staticmethod
-    def _is_retryable_status(status_code: int) -> bool:
-        return status_code == 429 or 500 <= status_code < 600
-
-    def _retry_delay(self, attempt: int, response: httpx.Response | None = None) -> float:
-        if self.retry_backoff_seconds == 0.0:
-            return 0.0
-        if response is not None and response.status_code == 429:
-            retry_after = response.headers.get("Retry-After")
-            if retry_after:
-                try:
-                    parsed = float(retry_after.strip())
-                    if parsed >= 0:
-                        return min(parsed, 10.0)
-                except ValueError:
-                    pass
-        return self.retry_backoff_seconds * (2**attempt)
-
     async def _request_json(self, path: str) -> Any:
         url = f"{self.base_url}{path}"
-        response: httpx.Response | None = None
-        for attempt in range(self.max_retries + 1):
-            try:
-                response = await self.client.get(url, follow_redirects=True)
-            except httpx.TransportError as exc:
-                if attempt < self.max_retries:
-                    await self._sleep(self._retry_delay(attempt))
-                    continue
-                raise SWPCAPIError(f"Request failed for {path}: {exc}") from exc
-            except httpx.HTTPError as exc:
-                raise SWPCAPIError(f"Request failed for {path}: {exc}") from exc
-
-            if self._is_retryable_status(response.status_code) and attempt < self.max_retries:
-                await self._sleep(self._retry_delay(attempt, response))
-                continue
-            break
-
-        assert response is not None
+        try:
+            response = await request_with_retry(
+                self.client,
+                "GET",
+                url,
+                max_retries=self.max_retries,
+                retry_backoff_seconds=self.retry_backoff_seconds,
+                sleep=self._sleep,
+            )
+        except httpx.HTTPError as exc:
+            raise SWPCAPIError(f"Request failed for {path}: {exc}") from exc
         if response.status_code >= 400:
             detail = response.text[:300] or None
             raise SWPCAPIError(

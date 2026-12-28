@@ -1,0 +1,246 @@
+"""Unified WeatherStation CLI (`collect`, `publish`, `snotel-sync`, `verify`, `migrate-config`, `schema`)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from .aggregator import build_weather_snapshot
+from .config import WeatherStationConfig, load_config
+from .formatting import atomic_write_text, to_deterministic_json
+from .migrate import parse_dotenv_file, render_env_file, translate_legacy_config
+from .publish import LOCK_EXIT_CODE, PublishLockError, load_previous_snapshot, run_publish
+from .schema import export_json_schema
+from .sources.snotel import clean_outliers, replace_history, update_history
+from .verification import VerificationLogStore, format_score_report
+
+logger = logging.getLogger(__name__)
+
+
+def _apply_publish_overrides(config: WeatherStationConfig, args: argparse.Namespace) -> WeatherStationConfig:
+    publish_updates: dict[str, Any] = {}
+    git_updates: dict[str, Any] = {}
+
+    if getattr(args, "out", None) is not None:
+        publish_updates["output_path"] = args.out
+    if getattr(args, "no_previous", False):
+        publish_updates["use_existing_as_previous"] = False
+    if getattr(args, "skip_if_unchanged", False):
+        publish_updates["skip_if_unchanged"] = True
+    if getattr(args, "heartbeat_minutes", None) is not None:
+        publish_updates["heartbeat_minutes"] = args.heartbeat_minutes
+    if getattr(args, "git_repo_dir", None) is not None:
+        git_updates["repo_dir"] = args.git_repo_dir
+    if getattr(args, "push", False):
+        git_updates["push"] = True
+    if getattr(args, "no_push", False):
+        git_updates["push"] = False
+
+    if git_updates:
+        publish_updates["git"] = config.publish.git.model_copy(update=git_updates)
+    if not publish_updates:
+        return config
+    return config.model_copy(update={"publish": config.publish.model_copy(update=publish_updates)})
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="weatherstation",
+        description="WeatherStation snapshot collector, publisher, and operational utilities.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # collect
+    p_collect = sub.add_parser("collect", help="Collect one weather snapshot and write JSON.")
+    p_collect.add_argument("--config", type=Path, default=None, help="Path to WeatherStationConfig JSON")
+    p_collect.add_argument("--out", type=Path, default=None, help="Output JSON path (overrides config.publish.output_path)")
+    p_collect.add_argument("--previous", type=Path, default=None, help="Optional prior snapshot for stale carryover")
+
+    # publish
+    p_pub = sub.add_parser("publish", help="Overlap-safe collect, atomic write, and optional Git publish.")
+    p_pub.add_argument("--config", type=Path, default=None, help="Path to WeatherStationConfig JSON")
+    p_pub.add_argument("--out", type=Path, default=None, help="Output JSON path override")
+    p_pub.add_argument("--previous", type=Path, default=None, help="Prior snapshot path override")
+    p_pub.add_argument("--no-previous", action="store_true", help="Disable stale carryover from existing output")
+    p_pub.add_argument("--skip-if-unchanged", action="store_true", help="Skip write/commit when unchanged within heartbeat")
+    p_pub.add_argument("--heartbeat-minutes", type=int, default=None, help="Heartbeat interval in minutes")
+    p_pub.add_argument("--git-repo-dir", type=Path, default=None, help="Override config.publish.git.repo_dir")
+    p_pub.add_argument("--push", action="store_true", help="Push commit to configured Git remote/branch")
+    p_pub.add_argument("--no-push", action="store_true", help="Do not push commit even if config.publish.git.push=true")
+    p_pub.add_argument("--dry-run", action="store_true", help="Collect without modifying files or Git")
+
+    # snotel-sync
+    p_snotel = sub.add_parser("snotel-sync", help="Backfill or update local SNOTEL SQLite history.")
+    p_snotel.add_argument("--config", type=Path, default=None, help="Path to WeatherStationConfig JSON")
+    p_snotel.add_argument("--mode", choices=("replace", "update"), default="update", help="Sync mode (default: update)")
+    p_snotel.add_argument("--clean-outliers", action="store_true", help="Null obvious sensor spikes after sync")
+    p_snotel.add_argument("--db", type=Path, default=None, help="SQLite DB path override")
+    p_snotel.add_argument("--triplet", default=None, help="SNOTEL station triplet override")
+    p_snotel.add_argument("--duration", choices=("daily", "hourly"), default=None, help="Duration override")
+
+    # verify
+    p_verify = sub.add_parser("verify", help="Score archived forecasts against ground-truth observations.")
+    p_verify.add_argument("--db", type=Path, required=True, help="Path to verification SQLite DB")
+    p_verify.add_argument("--days", type=int, default=90, help="Lookback window in days (0 for all time)")
+    p_verify.add_argument("--metric", default=None, help="Optional metric filter")
+    p_verify.add_argument("--source", default=None, help="Optional forecast source filter")
+    p_verify.add_argument("--obs-source", default=None, help="Optional observation source filter")
+    p_verify.add_argument("--tolerance-minutes", type=int, default=30, help="Sub-daily match tolerance in minutes")
+    p_verify.add_argument("--json", action="store_true", help="Emit scores as JSON")
+
+    # migrate-config
+    p_mig = sub.add_parser("migrate-config", help="Translate legacy flat site JSON (+ .env) to WeatherStationConfig.")
+    p_mig.add_argument("--old-config", type=Path, required=True, help="Legacy flat SiteConfig JSON")
+    p_mig.add_argument("--old-env", type=Path, default=None, help="Optional legacy deploy/.env")
+    p_mig.add_argument("--out", type=Path, required=True, help="Output WeatherStationConfig JSON path")
+    p_mig.add_argument("--out-env", type=Path, default=None, help="Optional minimal new deploy/.env output")
+    p_mig.add_argument("--include-user-agent-in-json", action="store_true", help="Store User-Agent directly in JSON")
+
+    # schema
+    p_schema = sub.add_parser("schema", help="Export WeatherSnapshot JSON Schema.")
+    p_schema.add_argument("--out", type=Path, default=Path("schema/weather_snapshot.schema.json"), help="Output path")
+
+    return parser
+
+
+def _cmd_collect(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    out_path: Path = args.out or config.publish.output_path
+    previous = load_previous_snapshot(args.previous)
+    snapshot = asyncio.run(build_weather_snapshot(config, previous_snapshot=previous))
+    atomic_write_text(out_path, to_deterministic_json(snapshot))
+    print(f"Wrote {out_path}")
+    return 0
+
+
+def _cmd_publish(args: argparse.Namespace) -> int:
+    config = _apply_publish_overrides(load_config(args.config), args)
+    try:
+        result = asyncio.run(
+            run_publish(
+                config,
+                dry_run=args.dry_run,
+                previous_path=args.previous,
+            )
+        )
+    except PublishLockError as exc:
+        logger.warning("%s", exc)
+        return LOCK_EXIT_CODE
+
+    if result.dry_run:
+        print(f"Dry run complete for {result.output_path} ({result.generated_at_utc})")
+    elif result.skipped_unchanged:
+        print(f"Skipped unchanged snapshot for {result.output_path} ({result.generated_at_utc})")
+    else:
+        summary = f"Wrote {result.output_path} ({result.generated_at_utc})"
+        if result.committed:
+            summary += f", committed {(result.commit_sha or '')[:10]}"
+        if result.pushed:
+            summary += ", pushed"
+            if result.rebased_on_push:
+                summary += " (after rebase)"
+        print(summary)
+    return 0
+
+
+def _cmd_snotel_sync(args: argparse.Namespace) -> int:
+    config = load_config(args.config)
+    snotel_cfg = config.sources.snotel
+    triplet = args.triplet or snotel_cfg.triplet
+    db_path = args.db or snotel_cfg.db_path
+    duration = (args.duration or snotel_cfg.duration).upper()
+    user_agent = config.sources.nws.user_agent or "weatherstation-snotel"
+
+    if not triplet:
+        raise SystemExit("No SNOTEL triplet configured (set sources.snotel.triplet or pass --triplet)")
+    if db_path is None:
+        raise SystemExit("No SNOTEL DB path configured (set sources.snotel.db_path or pass --db)")
+
+    async def _run() -> None:
+        if args.mode == "replace":
+            changed = await replace_history(
+                db_path=db_path,
+                station_triplet=triplet,
+                duration=duration,
+                user_agent=user_agent,
+            )
+        else:
+            changed = await update_history(
+                db_path=db_path,
+                station_triplet=triplet,
+                duration=duration,
+                user_agent=user_agent,
+            )
+        print(f"SNOTEL {args.mode} ({triplet}, {duration}) changed={changed}")
+        if args.clean_outliers:
+            nulled = await clean_outliers(db_path=db_path, station_triplet=triplet, duration=duration)
+            print(f"Outliers nulled: {nulled}")
+
+    asyncio.run(_run())
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    store = VerificationLogStore(args.db)
+    days = args.days if args.days and args.days > 0 else None
+    scores = store.compute_scores(
+        days=days,
+        metric=args.metric,
+        source=args.source,
+        obs_source=args.obs_source,
+        match_tolerance_minutes=args.tolerance_minutes,
+    )
+    if args.json:
+        print(json.dumps([asdict(s) for s in scores], indent=2, ensure_ascii=False))
+    else:
+        print(format_score_report(scores, days=days))
+    return 0
+
+
+def _cmd_migrate(args: argparse.Namespace) -> int:
+    legacy_site = json.loads(args.old_config.read_text(encoding="utf-8"))
+    if not isinstance(legacy_site, dict):
+        raise ValueError(f"Legacy config must be a JSON object: {args.old_config}")
+    legacy_env = parse_dotenv_file(args.old_env) if args.old_env is not None else None
+    config, rec_env = translate_legacy_config(
+        legacy_site,
+        legacy_env,
+        include_user_agent_in_json=args.include_user_agent_in_json,
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(config.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Wrote migrated config to {args.out}")
+    if args.out_env is not None:
+        args.out_env.parent.mkdir(parents=True, exist_ok=True)
+        args.out_env.write_text(render_env_file(args.out.resolve(), rec_env), encoding="utf-8")
+        print(f"Wrote env file to {args.out_env}")
+    return 0
+
+
+def _cmd_schema(args: argparse.Namespace) -> int:
+    out = export_json_schema(args.out)
+    print(f"Wrote {out}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    args = _build_parser().parse_args(argv)
+    dispatch = {
+        "collect": _cmd_collect,
+        "publish": _cmd_publish,
+        "snotel-sync": _cmd_snotel_sync,
+        "verify": _cmd_verify,
+        "migrate-config": _cmd_migrate,
+        "schema": _cmd_schema,
+    }
+    return dispatch[args.command](args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

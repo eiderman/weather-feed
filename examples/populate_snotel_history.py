@@ -6,40 +6,50 @@ import argparse
 import asyncio
 import sqlite3
 
-from snotel import clean_hourly_outliers, get_hourly_elements, replace_hourly_history, update_hourly_history
+from weatherstation.sources.snotel import (
+    Duration,
+    clean_outliers,
+    get_elements_for_duration,
+    replace_history,
+    update_history,
+)
 
 
 async def run(args: argparse.Namespace) -> None:
     if args.mode == "replace":
-        changed = await replace_hourly_history(
+        changed = await replace_history(
             db_path=args.db,
             station_triplet=args.triplet,
+            duration=Duration.HOURLY,
             user_agent=args.user_agent,
             chunk_size=args.chunk_size,
             max_concurrency=args.max_concurrency,
         )
-        print(f"replace_hourly_history changed={changed}")
+        print(f"replace_history(HOURLY) changed={changed}")
     else:
-        changed = await update_hourly_history(
+        changed = await update_history(
             db_path=args.db,
             station_triplet=args.triplet,
+            duration=Duration.HOURLY,
             user_agent=args.user_agent,
             chunk_size=args.chunk_size,
             max_concurrency=args.max_concurrency,
         )
-        print(f"update_hourly_history changed={changed}")
+        print(f"update_history(HOURLY) changed={changed}")
 
     if args.clean_outliers:
-        nulled = await clean_hourly_outliers(
+        nulled = await clean_outliers(
             db_path=args.db,
             station_triplet=args.triplet,
+            duration=Duration.HOURLY,
             neighbor_span=args.outlier_neighbor_span,
             mad_scale=args.outlier_mad_scale,
         )
         print(f"outlier_cleanup_nulled={nulled}")
 
-    hourly_elements = await get_hourly_elements(
+    hourly_elements = await get_elements_for_duration(
         station_triplet=args.triplet,
+        duration=Duration.HOURLY,
         user_agent=args.user_agent,
     )
     with sqlite3.connect(args.db) as conn:

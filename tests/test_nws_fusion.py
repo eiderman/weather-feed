@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 
-from weatherstation.nws_fusion import (
+from weatherstation.sources.nws.fusion import (
     classify_nws_alert_category,
     deduplicate_nws_alerts,
     extract_snow_accumulations,

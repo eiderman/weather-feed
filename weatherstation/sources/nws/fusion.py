@@ -6,13 +6,13 @@ import asyncio
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 
 from weatherstation_nws import Alert, Forecast, ForecastPeriod, NWSClient
 from weatherstation_units import Length
 
-from .formatting import SourceStatus, StatusLevel, round_opt, to_utc_iso
-from .schema import NWSAlertCategory, NWSAlertItem, NWSZoneForecast, NWSZonePeriod
+from ...formatting import SourceStatus, StatusLevel, round_opt, to_utc_iso, utc_now
+from ...schema import NWSAlertCategory, NWSAlertItem, NWSZoneForecast, NWSZonePeriod
 
 _SEVERITY_RANK: dict[str, int] = {
     "extreme": 0,
@@ -263,14 +263,6 @@ class NWSFusionResult:
     status: SourceStatus
 
 
-def _utc_now(now: datetime | None) -> datetime:
-    if now is None:
-        return datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        return now.replace(tzinfo=timezone.utc)
-    return now.astimezone(timezone.utc)
-
-
 async def fetch_nws_fusion(
     client: NWSClient,
     *,
@@ -280,7 +272,7 @@ async def fetch_nws_fusion(
     now: datetime | None = None,
 ) -> NWSFusionResult:
     """Fetch active alerts and zone forecasts for all configured border zones with per-zone isolation."""
-    fetched_at_utc = to_utc_iso(_utc_now(now))
+    fetched_at_utc = to_utc_iso(utc_now(now))
     unique_alert_zones = list(dict.fromkeys(z.strip().upper() for z in alert_zones if z.strip()))
     unique_snow_zones = list(dict.fromkeys(z.strip().upper() for z in snow_zones if z.strip()))
 

@@ -11,15 +11,14 @@ from typing import Any
 
 import pytest
 
-from weatherstation.config import SiteConfig
-from weatherstation.formatting import SourceStatus
+from weatherstation.cli import main as cli_main
+from weatherstation.config import GitPublishConfig, PublishConfig, SiteConfig, WeatherStationConfig
+from weatherstation.formatting import SourceStatus, atomic_write_text
 from weatherstation.publish import (
     LOCK_EXIT_CODE,
     GitPublishError,
     PublishLockError,
     acquire_process_lock,
-    atomic_write_text,
-    main as publish_main,
     run_publish,
     snapshots_substantively_equal,
 )
@@ -30,6 +29,33 @@ from weatherstation.schema import (
     SnapshotMeta,
     WeatherSnapshot,
 )
+
+
+def _make_config(
+    output_path: Path,
+    *,
+    git_repo_dir: Path | None = None,
+    git_push: bool = False,
+    skip_if_unchanged: bool = False,
+    heartbeat_minutes: int = 60,
+    lock_file: Path | None = None,
+) -> WeatherStationConfig:
+    return WeatherStationConfig(
+        site=SiteConfig(
+            name="Old Blewett Pass",
+            latitude=47.3482,
+            longitude=-120.6734,
+            elevation_m=1308,
+            timezone="America/Los_Angeles",
+        ),
+        publish=PublishConfig(
+            output_path=output_path,
+            lock_file=lock_file,
+            skip_if_unchanged=skip_if_unchanged,
+            heartbeat_minutes=heartbeat_minutes,
+            git=GitPublishConfig(repo_dir=git_repo_dir, push=git_push),
+        ),
+    )
 
 
 def _make_snapshot(
@@ -142,10 +168,7 @@ def test_publish_commits_only_target_file_and_pushes_minimal_diff(tmp_path: Path
 
     res1 = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            git_push=True,
+            _make_config(out_path, git_repo_dir=work_dir, git_push=True),
             snapshot_builder=_builder1,
         )
     )
@@ -169,10 +192,7 @@ def test_publish_commits_only_target_file_and_pushes_minimal_diff(tmp_path: Path
 
     res2 = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            git_push=True,
+            _make_config(out_path, git_repo_dir=work_dir, git_push=True),
             snapshot_builder=_builder2,
         )
     )
@@ -213,10 +233,7 @@ def test_publish_non_fast_forward_rebases_cleanly_and_pushes(tmp_path: Path) -> 
 
     res = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            git_push=True,
+            _make_config(out_path, git_repo_dir=work_dir, git_push=True),
             snapshot_builder=_builder,
         )
     )
@@ -253,10 +270,7 @@ def test_publish_rebase_conflict_aborts_cleanly_and_raises(tmp_path: Path) -> No
     with pytest.raises(GitPublishError, match="rebase"):
         asyncio.run(
             run_publish(
-                output_path=out_path,
-                config=SiteConfig(),
-                git_repo_dir=work_dir,
-                git_push=True,
+                _make_config(out_path, git_repo_dir=work_dir, git_push=True),
                 snapshot_builder=_builder,
             )
         )
@@ -277,10 +291,7 @@ def test_partial_upstream_failure_still_publishes_with_degraded_status(tmp_path:
 
     res = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            git_push=True,
+            _make_config(out_path, git_repo_dir=work_dir, git_push=True),
             snapshot_builder=_builder,
         )
     )
@@ -304,11 +315,7 @@ def test_skip_if_unchanged_and_hourly_heartbeat(tmp_path: Path) -> None:
 
     r1 = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            skip_if_unchanged=True,
-            heartbeat_minutes=60,
+            _make_config(out_path, git_repo_dir=work_dir, skip_if_unchanged=True, heartbeat_minutes=60),
             snapshot_builder=_b1,
         )
     )
@@ -321,11 +328,7 @@ def test_skip_if_unchanged_and_hourly_heartbeat(tmp_path: Path) -> None:
 
     r2 = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            skip_if_unchanged=True,
-            heartbeat_minutes=60,
+            _make_config(out_path, git_repo_dir=work_dir, skip_if_unchanged=True, heartbeat_minutes=60),
             snapshot_builder=_b2,
         )
     )
@@ -339,11 +342,7 @@ def test_skip_if_unchanged_and_hourly_heartbeat(tmp_path: Path) -> None:
 
     r3 = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            skip_if_unchanged=True,
-            heartbeat_minutes=60,
+            _make_config(out_path, git_repo_dir=work_dir, skip_if_unchanged=True, heartbeat_minutes=60),
             snapshot_builder=_b3,
         )
     )
@@ -357,11 +356,7 @@ def test_skip_if_unchanged_and_hourly_heartbeat(tmp_path: Path) -> None:
 
     r4 = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            skip_if_unchanged=True,
-            heartbeat_minutes=60,
+            _make_config(out_path, git_repo_dir=work_dir, skip_if_unchanged=True, heartbeat_minutes=60),
             snapshot_builder=_b4,
         )
     )
@@ -376,18 +371,22 @@ def test_lockfile_contention_blocks_overlapping_run(tmp_path: Path) -> None:
     async def _builder(*args: Any, **kwargs: Any) -> WeatherSnapshot:
         return _make_snapshot()
 
+    cfg_path = tmp_path / "site.json"
+    cfg_path.write_text(
+        json.dumps(_make_config(out_path, lock_file=lock_path).model_dump(mode="json")),
+        encoding="utf-8",
+    )
+
     with acquire_process_lock(lock_path):
         with pytest.raises(PublishLockError):
             asyncio.run(
                 run_publish(
-                    output_path=out_path,
-                    config=SiteConfig(),
-                    lock_path=lock_path,
+                    _make_config(out_path, lock_file=lock_path),
                     snapshot_builder=_builder,
                 )
             )
         # CLI returns LOCK_EXIT_CODE (75) cleanly without writing
-        exit_code = publish_main(["--out", str(out_path), "--lock-file", str(lock_path)])
+        exit_code = cli_main(["publish", "--config", str(cfg_path)])
         assert exit_code == LOCK_EXIT_CODE
 
     assert not out_path.exists()
@@ -403,10 +402,7 @@ def test_dry_run_makes_no_filesystem_or_git_changes(tmp_path: Path) -> None:
 
     res = asyncio.run(
         run_publish(
-            output_path=out_path,
-            config=SiteConfig(),
-            git_repo_dir=work_dir,
-            git_push=True,
+            _make_config(out_path, git_repo_dir=work_dir, git_push=True),
             dry_run=True,
             snapshot_builder=_builder,
         )
@@ -429,9 +425,7 @@ def test_output_outside_git_repo_raises_git_publish_error(tmp_path: Path) -> Non
     with pytest.raises(GitPublishError, match="not inside git repo"):
         asyncio.run(
             run_publish(
-                output_path=outside_path,
-                config=SiteConfig(),
-                git_repo_dir=work_dir,
+                _make_config(outside_path, git_repo_dir=work_dir),
                 snapshot_builder=_builder,
             )
         )

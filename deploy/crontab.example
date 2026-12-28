@@ -4,7 +4,7 @@
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 
-0 * * * * cd "$HOME/weatherstation" && set -a && source deploy/.env && set +a && "$HOME/weatherstation/.venv/bin/python" -m weatherstation.publish --push >> "$HOME/weatherstation-publish.log" 2>&1
+0 * * * * cd "$HOME/weatherstation" && set -a && source deploy/.env && set +a && "$HOME/weatherstation/.venv/bin/weatherstation" publish --push >> "$HOME/weatherstation-publish.log" 2>&1
 
 # Optional 15-minute cadence with unchanged-snapshot skipping and hourly heartbeat:
-# */15 * * * * cd "$HOME/weatherstation" && set -a && source deploy/.env && set +a && "$HOME/weatherstation/.venv/bin/python" -m weatherstation.publish --push --skip-if-unchanged --heartbeat-minutes 60 >> "$HOME/weatherstation-publish.log" 2>&1
+# */15 * * * * cd "$HOME/weatherstation" && set -a && source deploy/.env && set +a && "$HOME/weatherstation/.venv/bin/weatherstation" publish --push --skip-if-unchanged --heartbeat-minutes 60 >> "$HOME/weatherstation-publish.log" 2>&1

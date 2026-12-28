@@ -11,18 +11,49 @@ from pathlib import Path
 import httpx
 import pytest
 
-from astronomy import SWPCClient
-from open_meteo import OpenMeteoClient
-from snotel import AWDBClient, Duration, SnotelObservation, SnotelSQLiteStore
 from weatherstation.aggregator import build_weather_snapshot
-from weatherstation.config import SiteConfig
-from weatherstation.formatting import to_deterministic_json
+from weatherstation.config import (
+    AstronomySourceConfig,
+    CWOPSourceConfig,
+    NWSSourceConfig,
+    OpenMeteoSourceConfig,
+    SiteConfig,
+    SnotelSourceConfig,
+    SourcesConfig,
+    WeatherStationConfig,
+)
+from weatherstation.formatting import SourceStatus, to_deterministic_json
 from weatherstation.schema import WeatherSnapshot, build_json_schema
+from weatherstation.sources import SourceClients, SourceContext, SourceContribution, SourceResult
+from weatherstation.sources.astronomy import SWPCClient
+from weatherstation.sources.open_meteo import OpenMeteoClient
+from weatherstation.sources.snotel import AWDBClient, Duration, SnotelObservation, SnotelSQLiteStore
 from weatherstation_nws import NWSClient
 
 FIXED_NOW = datetime(2026, 12, 27, 18, 0, tzinfo=timezone.utc)
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_PATH = REPO_ROOT / "schema" / "weather_snapshot.schema.json"
+
+
+def _blewett_config(
+    *,
+    snotel_db: Path | None = None,
+    snotel_update_db: bool = True,
+) -> WeatherStationConfig:
+    base = WeatherStationConfig.load(REPO_ROOT / "sites" / "old_blewett_pass.json", env={})
+    if snotel_db is None and snotel_update_db is True:
+        return base
+    return base.model_copy(
+        update={
+            "sources": base.sources.model_copy(
+                update={
+                    "snotel": base.sources.snotel.model_copy(
+                        update={"db_path": snotel_db, "update_db": snotel_update_db}
+                    )
+                }
+            )
+        }
+    )
 
 
 def _mock_open_meteo_handler(
@@ -361,11 +392,13 @@ def test_full_mocked_aggregation_and_byte_stability(caplog: pytest.LogCaptureFix
             httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
         ):
             return await build_weather_snapshot(
-                SiteConfig(),
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
-                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
-                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
-                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                _blewett_config(),
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    awdb=AWDBClient("weatherstation-test", client=snotel_http),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
                 now=FIXED_NOW,
             )
 
@@ -462,11 +495,13 @@ def test_cwop_active_summer_priority_and_winter_rain_override() -> None:
             httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
         ):
             return await build_weather_snapshot(
-                SiteConfig(),
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
-                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
-                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
-                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                _blewett_config(),
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    awdb=AWDBClient("weatherstation-test", client=snotel_http),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
                 now=FIXED_NOW,
             )
 
@@ -501,11 +536,13 @@ def test_partial_outage_and_previous_stale_carryover() -> None:
             httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
         ):
             previous = await build_weather_snapshot(
-                SiteConfig(),
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
-                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
-                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
-                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                _blewett_config(),
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    awdb=AWDBClient("weatherstation-test", client=snotel_http),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
                 now=FIXED_NOW,
             )
 
@@ -517,12 +554,14 @@ def test_partial_outage_and_previous_stale_carryover() -> None:
             httpx.AsyncClient(transport=_mock_swpc_handler(fail_ovation=True)) as swpc_http,
         ):
             degraded = await build_weather_snapshot(
-                SiteConfig(),
+                _blewett_config(),
                 previous_snapshot=previous,
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
-                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
-                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
-                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    awdb=AWDBClient("weatherstation-test", client=snotel_http),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
                 now=datetime(2026, 12, 27, 19, 0, tzinfo=timezone.utc),
             )
         return previous, degraded
@@ -569,13 +608,13 @@ def test_sqlite_historical_comparison_integration(tmp_path: Path) -> None:
             httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
         ):
             return await build_weather_snapshot(
-                SiteConfig(),
-                snotel_db=db_path,
-                snotel_update_db=False,
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
-                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
-                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
-                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                _blewett_config(snotel_db=db_path, snotel_update_db=False),
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    awdb=AWDBClient("weatherstation-test", client=snotel_http),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
                 now=FIXED_NOW,
             )
 
@@ -597,11 +636,13 @@ def test_snotel_hourly_failure_degrades_cleanly_to_daily(caplog: pytest.LogCaptu
             httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
         ):
             return await build_weather_snapshot(
-                SiteConfig(),
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
-                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
-                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
-                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                _blewett_config(),
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    awdb=AWDBClient("weatherstation-test", client=snotel_http),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
                 now=FIXED_NOW,
             )
 
@@ -629,20 +670,21 @@ def test_snotel_hourly_failure_degrades_cleanly_to_daily(caplog: pytest.LogCaptu
 
 def test_minimal_location_config_with_optional_sources_disabled() -> None:
     # Minimal config for a different location: Open-Meteo (default DEM elevation) + 1 NWS zone only.
-    seattle_cfg = SiteConfig(
-        site_name="Seattle Test",
-        latitude=47.6062,
-        longitude=-122.3321,
-        elevation_m=None,
-        timezone="America/Los_Angeles",
-        nws_alert_zones=("WAZ558",),
-        nws_snow_zones=(),
-        snotel_triplet=None,
-        cwop_station_id=None,
-        madis_station_id=None,
-        enable_air_quality=False,
-        enable_astronomy=False,
-        enable_aurora=False,
+    seattle_cfg = WeatherStationConfig(
+        site=SiteConfig(
+            name="Seattle Test",
+            latitude=47.6062,
+            longitude=-122.3321,
+            elevation_m=None,
+            timezone="America/Los_Angeles",
+        ),
+        sources=SourcesConfig(
+            open_meteo=OpenMeteoSourceConfig(air_quality=False),
+            nws=NWSSourceConfig(alert_zones=("WAZ558",), snow_zones=()),
+            cwop=CWOPSourceConfig(),
+            snotel=SnotelSourceConfig(),
+            astronomy=AstronomySourceConfig(enabled=False, aurora=False),
+        ),
     )
 
     seen_om_params: list[dict[str, str]] = []
@@ -672,10 +714,12 @@ def test_minimal_location_config_with_optional_sources_disabled() -> None:
         ):
             return await build_weather_snapshot(
                 seattle_cfg,
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
-                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
-                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
-                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    awdb=AWDBClient("weatherstation-test", client=snotel_http),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
                 now=FIXED_NOW,
             )
 
@@ -704,33 +748,30 @@ def test_minimal_location_config_with_optional_sources_disabled() -> None:
 
 
 def test_site_config_loads_blewett_file_and_supports_non_us_without_nws() -> None:
-    blewett = SiteConfig.load(REPO_ROOT / "sites" / "old_blewett_pass.json")
-    assert blewett.site_name == "Old Blewett Pass"
-    assert blewett.nws_alert_zones == ("WAZ522", "WAZ048")
-    assert blewett.snotel_triplet == "352:WA:SNTL"
+    blewett = WeatherStationConfig.load(REPO_ROOT / "sites" / "old_blewett_pass.json", env={})
+    assert blewett.site.name == "Old Blewett Pass"
+    assert blewett.sources.nws.alert_zones == ("WAZ522", "WAZ048")
+    assert blewett.sources.snotel.triplet == "352:WA:SNTL"
 
-    # Non-US location: no NWS zones, no SNOTEL, no CWOP, no elevation override, no NWS_USER_AGENT
-    chamonix = SiteConfig(
-        site_name="Chamonix",
-        latitude=45.9237,
-        longitude=6.8694,
-        elevation_m=None,
-        timezone="Europe/Paris",
-        nws_alert_zones=(),
-        nws_snow_zones=(),
-        snotel_triplet=None,
-        cwop_station_id=None,
-        madis_station_id=None,
-        enable_air_quality=False,
-        enable_astronomy=False,
-        enable_aurora=False,
+    # Non-US location: minimal config with no NWS zones, SNOTEL, CWOP, elevation override, or UA
+    chamonix = WeatherStationConfig(
+        site=SiteConfig(
+            name="Chamonix",
+            latitude=45.9237,
+            longitude=6.8694,
+            timezone="Europe/Paris",
+        ),
+        sources=SourcesConfig(
+            open_meteo=OpenMeteoSourceConfig(air_quality=False),
+            astronomy=AstronomySourceConfig(enabled=False, aurora=False),
+        ),
     )
 
     async def _run() -> WeatherSnapshot:
         async with httpx.AsyncClient(transport=_mock_open_meteo_handler(snow_depth_m=0.0, temp_c=3.0)) as om_http:
             return await build_weather_snapshot(
                 chamonix,
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
+                clients=SourceClients(open_meteo=OpenMeteoClient(client=om_http, max_retries=0)),
                 now=FIXED_NOW,
             )
 
@@ -791,13 +832,13 @@ def test_snotel_db_update_passes_user_agent(tmp_path: Path) -> None:
             httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
         ):
             return await build_weather_snapshot(
-                SiteConfig(),
-                snotel_db=db_path,
-                snotel_update_db=True,
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
-                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
-                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
-                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                _blewett_config(snotel_db=db_path, snotel_update_db=True),
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    awdb=AWDBClient("weatherstation-test", client=snotel_http),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
                 now=FIXED_NOW,
             )
 
@@ -808,11 +849,11 @@ def test_snotel_db_update_passes_user_agent(tmp_path: Path) -> None:
 
 
 def test_per_attempt_timeout_leaves_retry_headroom_and_open_meteo_retries_timeout() -> None:
-    from weatherstation.aggregator import _per_attempt_timeout
+    from weatherstation.http import per_attempt_timeout
 
-    assert _per_attempt_timeout(45.0) == 15.0
-    assert _per_attempt_timeout(20.0) == 8.0
-    assert _per_attempt_timeout(3.0) == 3.0
+    assert per_attempt_timeout(45.0) == 15.0
+    assert per_attempt_timeout(20.0) == 8.0
+    assert per_attempt_timeout(3.0) == 3.0
 
     attempts = {"forecast": 0}
     base_om = _mock_open_meteo_handler()
@@ -828,23 +869,64 @@ def test_per_attempt_timeout_leaves_retry_headroom_and_open_meteo_retries_timeou
         return None
 
     async def _run() -> WeatherSnapshot:
-        cfg = SiteConfig(
-            nws_alert_zones=(),
-            nws_snow_zones=(),
-            snotel_triplet=None,
-            cwop_station_id=None,
-            madis_station_id=None,
-            enable_air_quality=False,
-            enable_astronomy=False,
-            enable_aurora=False,
+        cfg = WeatherStationConfig(
+            site=SiteConfig(name="Test", latitude=47.35, longitude=-120.68, timezone="America/Los_Angeles"),
+            sources=SourcesConfig(
+                open_meteo=OpenMeteoSourceConfig(air_quality=False),
+                astronomy=AstronomySourceConfig(enabled=False, aurora=False),
+            ),
         )
         async with httpx.AsyncClient(transport=httpx.MockTransport(flaky_handler)) as om_http:
             return await build_weather_snapshot(
                 cfg,
-                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=2, sleep=_sleep),
+                clients=SourceClients(open_meteo=OpenMeteoClient(client=om_http, max_retries=2, sleep=_sleep)),
                 now=FIXED_NOW,
             )
 
     snap = asyncio.run(_run())
     assert attempts["forecast"] == 2
     assert snap.source_status["open_meteo"].status == "ok"
+
+
+def test_custom_source_adapter_composition_and_isolation() -> None:
+    class _FailingAdapter:
+        name = "custom_sensor"
+
+        def is_enabled(self, ctx: SourceContext) -> bool:
+            return True
+
+        async def fetch(self, ctx: SourceContext) -> SourceResult:
+            raise RuntimeError("sensor disconnected")
+
+        def carryover(self, ctx: SourceContext, error: str) -> SourceResult | None:
+            return None
+
+    class _HealthyAdapter:
+        name = "custom_ok"
+
+        def is_enabled(self, ctx: SourceContext) -> bool:
+            return True
+
+        async def fetch(self, ctx: SourceContext) -> SourceResult:
+            return SourceResult(
+                name=self.name,
+                status=SourceStatus(status="ok", fetched_at_utc=ctx.generated_at_utc),
+                contribution=SourceContribution(),
+            )
+
+        def carryover(self, ctx: SourceContext, error: str) -> SourceResult | None:
+            return None
+
+    cfg = WeatherStationConfig(
+        site=SiteConfig(name="Adapter Test", latitude=47.0, longitude=-120.0, timezone="UTC")
+    )
+    snap = asyncio.run(
+        build_weather_snapshot(
+            cfg,
+            adapters=[_FailingAdapter(), _HealthyAdapter()],
+            now=FIXED_NOW,
+        )
+    )
+    assert snap.source_status["custom_sensor"].status == "offline"
+    assert snap.source_status["custom_sensor"].error == "sensor disconnected"
+    assert snap.source_status["custom_ok"].status == "ok"

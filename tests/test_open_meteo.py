@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import pytest
 
-from open_meteo import (
+from weatherstation.sources.open_meteo import (
     CURRENT_AND_HOURLY_VARIABLES,
     DAILY_VARIABLES,
     OpenMeteoAPIError,

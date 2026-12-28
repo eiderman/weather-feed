@@ -1,12 +1,10 @@
+# Template systemd timer unit rendered by `deploy/install.sh`.
+
 [Unit]
-Description=Run Old Blewett Pass WeatherStation Collector Hourly
+Description=Run WeatherStation Collector (@CADENCE@)
 
 [Timer]
-# Hourly cadence (initial default: ~24 commits/day for clean diffs and liveness)
-OnCalendar=hourly
-# Optional 15-minute cadence (comment out OnCalendar=hourly above and add
-# `--skip-if-unchanged --heartbeat-minutes 60` to ExecStart in the .service file):
-# OnCalendar=*:0/15
+OnCalendar=@ON_CALENDAR@
 RandomizedDelaySec=20
 Persistent=true
 Unit=weatherstation-collect.service

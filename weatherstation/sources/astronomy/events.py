@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -14,6 +12,9 @@ from typing import Any
 
 import httpx
 from astral.moon import phase as astral_moon_phase
+
+from weatherstation.formatting import atomic_write_text, utc_now
+from weatherstation.http import request_with_retry
 
 from .celestial import moon_illumination_from_phase
 from .models import DarknessWindow, MeteorShowerEvent, MeteorShowerStatus, MoonInterference
@@ -317,17 +318,8 @@ def _read_cached_catalog(cache_path: Path) -> tuple[tuple[MeteorShowerCatalogEnt
 
 
 def _write_cache_atomic(cache_path: Path, payload: dict[str, Any]) -> None:
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".meteor_catalog_", suffix=".tmp", dir=str(cache_path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-        os.replace(tmp_name, cache_path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
-        raise
+    content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    atomic_write_text(cache_path, content)
 
 
 async def load_meteor_shower_catalog(
@@ -352,11 +344,7 @@ async def load_meteor_shower_catalog(
         return METEOR_SHOWER_CATALOG, None
 
     path = Path(cache_path)
-    ref_now = now if now is not None else datetime.now(timezone.utc)
-    if ref_now.tzinfo is None:
-        ref_now = ref_now.replace(tzinfo=timezone.utc)
-    else:
-        ref_now = ref_now.astimezone(timezone.utc)
+    ref_now = utc_now(now)
 
     stale_entries: tuple[MeteorShowerCatalogEntry, ...] | None = None
     try:
@@ -375,10 +363,13 @@ async def load_meteor_shower_catalog(
         headers={"User-Agent": _DEFAULT_USER_AGENT, "Accept": "application/json"},
     )
     try:
-        response = await http_client.get(
+        response = await request_with_retry(
+            http_client,
+            "GET",
             url,
             headers={"User-Agent": _DEFAULT_USER_AGENT, "Accept": "application/json"},
-            follow_redirects=True,
+            max_retries=1,
+            retry_backoff_seconds=0.5,
         )
         if response.status_code >= 400:
             raise httpx.HTTPStatusError(

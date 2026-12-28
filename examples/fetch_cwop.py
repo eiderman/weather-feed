@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
+from pathlib import Path
 
-from weatherstation import SiteConfig
-from weatherstation.cwop import SurfaceObservation, fetch_cwop_observation
+from weatherstation import load_config
+from weatherstation.sources.nws.cwop import SurfaceObservation, fetch_cwop_observation
 from weatherstation_nws import NWSClient
 
 
@@ -33,9 +33,15 @@ def _fmt_wind(obs: SurfaceObservation) -> str:
 
 
 async def _run(args: argparse.Namespace) -> int:
-    config = SiteConfig.load()
-    station_id = args.station or config.madis_station_id
-    user_agent = args.user_agent or os.environ.get("NWS_USER_AGENT", "(WeatherStation-CLI, weatherstation@example.com)")
+    config = load_config(args.config)
+    station_id = args.station or config.sources.cwop.effective_station_id
+    if not station_id:
+        raise SystemExit("No CWOP/MADIS station configured (pass --station or set sources.cwop)")
+    user_agent = (
+        args.user_agent
+        or config.sources.nws.user_agent
+        or "(WeatherStation-CLI, weatherstation@example.com)"
+    )
 
     async with NWSClient(user_agent=user_agent) as nws_client:
         obs = await fetch_cwop_observation(
@@ -66,9 +72,15 @@ async def _run(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fetch live CWOP / MADIS surface observations via NWS.")
-    parser.add_argument("--station", default=None, help="CWOP/MADIS station ID (default: SiteConfig madis_station_id, G3895)")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("sites/old_blewett_pass.json"),
+        help="Path to WeatherStationConfig JSON",
+    )
+    parser.add_argument("--station", default=None, help="CWOP/MADIS station ID override")
     parser.add_argument("--stale-minutes", type=float, default=60.0, help="Staleness threshold in minutes (default: 60)")
-    parser.add_argument("--user-agent", default=None, help="NWS User-Agent header (or set NWS_USER_AGENT)")
+    parser.add_argument("--user-agent", default=None, help="NWS User-Agent header override")
     args = parser.parse_args(argv)
     return asyncio.run(_run(args))
 

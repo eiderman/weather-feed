@@ -5,7 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from snotel import (
+from weatherstation.sources.snotel import (
     AWDBClient,
     Duration,
     SnotelObservation,
@@ -15,7 +15,6 @@ from snotel import (
     summarize_observations,
     summarize_snotel_live,
     update_history,
-    update_hourly_history,
 )
 
 
@@ -218,7 +217,7 @@ def test_summarize_snotel_live_stateless() -> None:
 
 
 def test_update_hourly_history_uses_earliest_watermark_across_elements(tmp_path: Path, monkeypatch) -> None:
-    import snotel.sync as sync_mod
+    import weatherstation.sources.snotel.sync as sync_mod
 
     class _FrozenDateTime(datetime):
         @classmethod
@@ -255,10 +254,10 @@ def test_update_hourly_history_uses_earliest_watermark_across_elements(tmp_path:
         )
         awdb = AWDBClient("(example.com, dev@example.com)", client=async_client, base_url="https://example.test")
 
-        await update_hourly_history(
+        await update_history(
             db_path=db_path,
             station_triplet=triplet,
-            user_agent="(example.com, dev@example.com)",
+            duration=Duration.HOURLY,
             elements=["WTEQ", "SNWD"],
             progress=False,
             awdb_client=awdb,
@@ -272,7 +271,7 @@ def test_update_hourly_history_uses_earliest_watermark_across_elements(tmp_path:
 
 
 def test_replace_and_update_daily_history(tmp_path: Path, monkeypatch) -> None:
-    import snotel.sync as sync_mod
+    import weatherstation.sources.snotel.sync as sync_mod
 
     class _FrozenDateTime(datetime):
         @classmethod
@@ -379,7 +378,7 @@ def test_qc_flags_s_and_r_filtered_in_summary_and_null_outliers(tmp_path: Path) 
 
 def test_clean_hourly_series_rejects_ultrasonic_spikes_and_smooths() -> None:
     from datetime import timedelta
-    from snotel.sync import clean_hourly_series
+    from weatherstation.sources.snotel.summary import clean_hourly_series
 
     t0 = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
     # Normal snowpack ~20 in with a mid-series +15 in spike, small jitter, and a latest-point +10 in spike
@@ -406,7 +405,7 @@ def test_clean_hourly_series_rejects_ultrasonic_spikes_and_smooths() -> None:
 
 def test_poison_element_bisect_and_zdum_filtering(tmp_path: Path) -> None:
     """An unsupported NRCS element (e.g. ZDUM) must not poison TMIN/WTEQ in the same chunk."""
-    from snotel.sync import get_elements_for_duration
+    from weatherstation.sources.snotel.sync import get_elements_for_duration
 
     async def _run() -> None:
         triplet = "352:WA:SNTL"

@@ -6,13 +6,14 @@ from pathlib import Path
 
 import httpx
 
-from snotel import (
+from weatherstation.sources.snotel import (
     AWDBClient,
+    Duration,
+    SnotelObservation,
     SnotelSQLiteStore,
-    download_historical_data,
     find_awdb_station_triplets,
-    update_current_data,
-    update_hourly_history,
+    replace_history,
+    update_history,
 )
 
 
@@ -41,7 +42,7 @@ def test_find_awdb_station_triplets_async() -> None:
     asyncio.run(_run())
 
 
-def test_download_historical_and_update_current_async(tmp_path: Path) -> None:
+def test_download_and_upsert_observations_async(tmp_path: Path) -> None:
     async def _run() -> None:
         db_path = tmp_path / "snotel.sqlite"
         triplet = "352:WA:SNTL"
@@ -52,7 +53,6 @@ def test_download_historical_and_update_current_async(tmp_path: Path) -> None:
             if not request.url.path.startswith(prefix):
                 return httpx.Response(404, content=b"{}")
             parts = request.url.path.split("/")
-            # [..., daily, <triplet>, <begin,end>, <elements>]
             date_range = parts[-2]
             begin_date = date_range.split(",")[0]
             element_segment = parts[-1]
@@ -80,31 +80,30 @@ def test_download_historical_and_update_current_async(tmp_path: Path) -> None:
         transport = httpx.MockTransport(handler)
         async_client = httpx.AsyncClient(transport=transport, base_url="https://example.test")
         awdb = AWDBClient("(example.com, dev@example.com)", client=async_client, base_url="https://example.test")
+        store = SnotelSQLiteStore(db_path)
+        await store.initialize()
 
-        first = await download_historical_data(
-            db_path=str(db_path),
-            station_triplet=triplet,
-            user_agent="(example.com, dev@example.com)",
+        first_obs = await awdb.get_data(
+            triplet,
             element_code=element,
             begin_date="2026-02-20",
             end_date="2026-02-21",
-            awdb_client=awdb,
+            duration=Duration.DAILY,
         )
-        assert first == 2
+        assert await store.upsert_observations(first_obs) == 2
 
-        second = await update_current_data(
-            db_path=str(db_path),
-            station_triplet=triplet,
-            user_agent="(example.com, dev@example.com)",
+        second_obs = await awdb.get_data(
+            triplet,
             element_code=element,
-            awdb_client=awdb,
+            begin_date="2026-02-22",
+            end_date="2026-02-23",
+            duration=Duration.DAILY,
         )
-        assert second == 2
+        assert await store.upsert_observations(second_obs) == 2
 
         with sqlite3.connect(str(db_path)) as conn:
             row = conn.execute("SELECT COUNT(*) FROM snotel_observations").fetchone()
-            assert row is not None
-            assert row[0] == 4
+            assert row is not None and row[0] == 4
             max_row = conn.execute(
                 """
                 SELECT MAX(end_date) FROM snotel_observations
@@ -112,8 +111,7 @@ def test_download_historical_and_update_current_async(tmp_path: Path) -> None:
                 """,
                 (triplet,),
             ).fetchone()
-            assert max_row is not None
-            assert max_row[0] == "2026-02-23T08:00:00Z"
+            assert max_row is not None and max_row[0] == "2026-02-23T08:00:00Z"
             typed_row = conn.execute(
                 """
                 SELECT duration, start_date, end_date, wteq, qc_flags_json, qa_flags_json, extras_json
@@ -157,24 +155,26 @@ def test_multiple_elements_share_same_row_async(tmp_path: Path) -> None:
         transport = httpx.MockTransport(handler)
         async_client = httpx.AsyncClient(transport=transport, base_url="https://example.test")
         awdb = AWDBClient("(example.com, dev@example.com)", client=async_client, base_url="https://example.test")
+        store = SnotelSQLiteStore(db_path)
+        await store.initialize()
 
-        await download_historical_data(
-            db_path=str(db_path),
-            station_triplet=triplet,
-            user_agent="(example.com, dev@example.com)",
-            element_code="WTEQ",
-            begin_date="2026-02-20",
-            end_date="2026-02-21",
-            awdb_client=awdb,
+        await store.upsert_observations(
+            await awdb.get_data(
+                triplet,
+                element_code="WTEQ",
+                begin_date="2026-02-20",
+                end_date="2026-02-21",
+                duration=Duration.DAILY,
+            )
         )
-        await download_historical_data(
-            db_path=str(db_path),
-            station_triplet=triplet,
-            user_agent="(example.com, dev@example.com)",
-            element_code="SNWD",
-            begin_date="2026-02-20",
-            end_date="2026-02-21",
-            awdb_client=awdb,
+        await store.upsert_observations(
+            await awdb.get_data(
+                triplet,
+                element_code="SNWD",
+                begin_date="2026-02-20",
+                end_date="2026-02-21",
+                duration=Duration.DAILY,
+            )
         )
 
         with sqlite3.connect(str(db_path)) as conn:
@@ -213,8 +213,7 @@ def test_hourly_date_only_defaults_to_midnight_local() -> None:
 
 
 def _freeze_sync_now(monkeypatch, year: int, month: int, day: int) -> None:
-    from datetime import datetime, timezone
-    import snotel.sync as sync_mod
+    import weatherstation.sources.snotel.sync as sync_mod
 
     class _FrozenDateTime(datetime):
         @classmethod
@@ -225,9 +224,7 @@ def _freeze_sync_now(monkeypatch, year: int, month: int, day: int) -> None:
     monkeypatch.setattr(sync_mod, "datetime", _FrozenDateTime)
 
 
-def test_update_hourly_history_fetches_same_day_updates(tmp_path: Path, monkeypatch) -> None:
-    import snotel.sync as sync_mod
-
+def test_update_hourly_history_fetches_same_day_updates_and_inherits_client_ua(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "hourly.sqlite"
     triplet = "352:WA:SNTL"
     today = "2026-12-23"
@@ -239,26 +236,24 @@ def test_update_hourly_history_fetches_same_day_updates(tmp_path: Path, monkeypa
         csv_text = f"# comment\n{today} 02:00,4.5,V,R\n"
         return httpx.Response(200, content=csv_text.encode("utf-8"))
 
-    class _FakeAWDBClient(AWDBClient):
-        def __init__(self, user_agent: str, *, base_url: str = sync_mod.DEFAULT_AWDB_BASE_URL, **kwargs) -> None:
-            async_client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=base_url)
-            super().__init__(user_agent, base_url=base_url, client=async_client)
-            self._owns_client = True
-
-    monkeypatch.setattr(sync_mod, "AWDBClient", _FakeAWDBClient)
-
     async def _run() -> None:
         store = SnotelSQLiteStore(db_path)
         await store.initialize()
         await store.set_latest_timestamp(triplet, "WTEQ", f"{today} 01:00")
 
-        changed = await update_hourly_history(
-            db_path=db_path,
-            station_triplet=triplet,
-            user_agent="(example.com, dev@example.com)",
-            elements=["WTEQ"],
-            progress=False,
-        )
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), base_url="https://example.test"
+        ) as async_client:
+            awdb = AWDBClient("(example.com, dev@example.com)", client=async_client, base_url="https://example.test")
+            # Intentionally omit user_agent to confirm awdb.user_agent is used cleanly.
+            changed = await update_history(
+                db_path=db_path,
+                station_triplet=triplet,
+                duration=Duration.HOURLY,
+                elements=["WTEQ"],
+                progress=False,
+                awdb_client=awdb,
+            )
         assert changed == 1
         assert len(requested_paths) == 1
         assert f"{today},{today}" in requested_paths[0]
@@ -336,7 +331,7 @@ def test_get_data_for_elements_flags_on_and_off() -> None:
 
 
 def test_update_hourly_history_respects_chunk_size(tmp_path: Path, monkeypatch) -> None:
-    import snotel.sync as sync_mod
+    import weatherstation.sources.snotel.sync as sync_mod
 
     db_path = tmp_path / "chunked.sqlite"
     triplet = "352:WA:SNTL"
@@ -366,10 +361,11 @@ def test_update_hourly_history_respects_chunk_size(tmp_path: Path, monkeypatch) 
         await store.initialize()
         await store.set_latest_timestamp(triplet, "WTEQ", f"{today} 01:00")
 
-        changed = await update_hourly_history(
+        changed = await update_history(
             db_path=db_path,
             station_triplet=triplet,
             user_agent="(example.com, dev@example.com)",
+            duration=Duration.HOURLY,
             elements=["WTEQ", "SNWD", "TOBS"],
             chunk_size=2,
             progress=False,
@@ -397,8 +393,7 @@ def test_update_hourly_history_respects_chunk_size(tmp_path: Path, monkeypatch) 
 
 
 def test_replace_hourly_history_respects_chunk_size_and_concurrency(tmp_path: Path, monkeypatch) -> None:
-    from snotel import Duration, SnotelObservation, replace_hourly_history
-    import snotel.sync as sync_mod
+    import weatherstation.sources.snotel.sync as sync_mod
 
     db_path = tmp_path / "replace_chunked.sqlite"
     triplet = "352:WA:SNTL"
@@ -418,14 +413,15 @@ def test_replace_hourly_history_respects_chunk_size_and_concurrency(tmp_path: Pa
                 for code in ("SNWD", "TOBS", "WTEQ")
             ]
 
-        async def get_data_for_elements(self, station_triplet: str, *, elements: list[str], begin_date, end_date, **kwargs):
+        async def get_data_for_elements(
+            self, station_triplet: str, *, elements: list[str], begin_date, end_date, **kwargs
+        ):
             nonlocal in_flight, max_in_flight
             in_flight += 1
             max_in_flight = max(max_in_flight, in_flight)
             try:
                 label = ",".join(sorted(elements))
                 calls.append((label, begin_date, end_date))
-                # Finish 2026 before 2025 so watermark aggregation must take the max, not last completed.
                 delay = 0.01 if begin_date.startswith("2026") else 0.04
                 await asyncio.sleep(delay)
                 stamp = f"{begin_date[:4]}-06-15 08:00"
@@ -450,10 +446,11 @@ def test_replace_hourly_history_respects_chunk_size_and_concurrency(tmp_path: Pa
 
     async def _run() -> None:
         store = SnotelSQLiteStore(db_path)
-        changed = await replace_hourly_history(
+        changed = await replace_history(
             db_path=db_path,
             station_triplet=triplet,
             user_agent="(example.com, dev@example.com)",
+            duration=Duration.HOURLY,
             elements=["WTEQ", "SNWD", "TOBS"],
             chunk_size=2,
             max_concurrency=2,

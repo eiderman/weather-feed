@@ -1,19 +1,15 @@
-# Template systemd service unit.
-# Recommended: run `deploy/install.sh` to render User, Group, and paths automatically
-# for your account instead of editing this file by hand.
+# Template systemd service unit rendered by `deploy/install.sh`.
 
 [Unit]
-Description=Old Blewett Pass WeatherStation Snapshot Collector & Publisher
+Description=WeatherStation Snapshot Collector & Publisher
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=@USER@
-Group=@GROUP@
-WorkingDirectory=@REPO_DIR@
+@USER_DIRECTIVES@WorkingDirectory=@REPO_DIR@
 EnvironmentFile=@ENV_FILE@
-ExecStart=@VENV_DIR@/bin/python -m weatherstation.publish --push
+ExecStart=@VENV_DIR@/bin/weatherstation @EXEC_ARGS@
 # Exit code 75 (EX_TEMPFAIL) indicates another run already held the flock lockfile.
 SuccessExitStatus=75
 TimeoutStartSec=180
@@ -21,4 +17,4 @@ Nice=10
 NoNewPrivileges=true
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=@WANTED_BY@
