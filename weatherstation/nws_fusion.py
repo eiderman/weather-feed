@@ -1,4 +1,4 @@
-"""Multi-zone NWS alert deduplication and border-zone snow-level fusion (WAZ523 / WAZ048)."""
+"""Multi-zone NWS alert deduplication and border-zone snow-level fusion (WAZ522 / WAZ048)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from weatherstation_nws import Alert, Forecast, ForecastPeriod, NWSClient
 from weatherstation_units import Length
 
 from .formatting import SourceStatus, StatusLevel, round_opt, to_utc_iso
-from .schema import NWSAlertItem, NWSZoneForecast, NWSZonePeriod
+from .schema import NWSAlertCategory, NWSAlertItem, NWSZoneForecast, NWSZonePeriod
 
 _SEVERITY_RANK: dict[str, int] = {
     "extreme": 0,
@@ -177,6 +177,32 @@ def build_nws_zone_forecast(
     )
 
 
+def classify_nws_alert_category(event: str | None) -> NWSAlertCategory:
+    """Classify an NWS alert event name into a normalized hazard category for icons/styling."""
+    text = (event or "").strip().lower()
+    if not text:
+        return "other"
+    if any(k in text for k in ("red flag", "fire weather", "fire warning")):
+        return "fire"
+    if any(k in text for k in ("blizzard", "winter", "snow", "ice storm", "freezing rain", "sleet", "avalanche")):
+        return "winter"
+    if any(k in text for k in ("wind", "gale", "high wind")):
+        return "wind"
+    if any(k in text for k in ("flood", "hydrologic", "debris flow")):
+        return "flood"
+    if any(k in text for k in ("thunderstorm", "tornado", "severe storm")):
+        return "storm"
+    if any(k in text for k in ("heat",)):
+        return "heat"
+    if any(k in text for k in ("freeze", "frost", "cold", "chill")):
+        return "cold"
+    if any(k in text for k in ("fog",)):
+        return "fog"
+    if any(k in text for k in ("air quality", "smoke", "dust", "ashfall")):
+        return "air_quality"
+    return "other"
+
+
 def deduplicate_nws_alerts(
     alerts_by_zone: Mapping[str, Sequence[Alert]],
 ) -> list[NWSAlertItem]:
@@ -199,6 +225,7 @@ def deduplicate_nws_alerts(
             NWSAlertItem(
                 id=alert.id,
                 event=alert.event,
+                category=classify_nws_alert_category(alert.event),
                 severity=alert.severity,
                 certainty=alert.certainty,
                 urgency=alert.urgency,
@@ -259,10 +286,23 @@ async def fetch_nws_fusion(
 
     alert_tasks = [client.get_active_alerts(zone=zone_id) for zone_id in unique_alert_zones]
     forecast_tasks = [client.get_zone_forecast("forecast", zone_id) for zone_id in unique_snow_zones]
+    zone_meta_tasks = [client.get_zone("forecast", zone_id) for zone_id in unique_snow_zones]
 
-    results = await asyncio.gather(*alert_tasks, *forecast_tasks, return_exceptions=True)
-    alert_results = results[: len(unique_alert_zones)]
-    forecast_results = results[len(unique_alert_zones) :]
+    results = await asyncio.gather(*alert_tasks, *forecast_tasks, *zone_meta_tasks, return_exceptions=True)
+    n_alert = len(unique_alert_zones)
+    n_snow = len(unique_snow_zones)
+    alert_results = results[:n_alert]
+    forecast_results = results[n_alert : n_alert + n_snow]
+    zone_meta_results = results[n_alert + n_snow :]
+
+    zone_meta_by_id: dict[str, tuple[str | None, str | None]] = {}
+    for zone_id, meta in zip(unique_snow_zones, zone_meta_results):
+        if isinstance(meta, BaseException):
+            continue
+        office_code: str | None = None
+        if meta.forecast_offices:
+            office_code = meta.forecast_offices[0].rstrip("/").rsplit("/", 1)[-1] or None
+        zone_meta_by_id[zone_id] = (meta.name, office_code)
 
     sub_sources: dict[str, SourceStatus] = {}
     alerts_by_zone: dict[str, Sequence[Alert]] = {}
@@ -305,10 +345,13 @@ async def fetch_nws_fusion(
                 error=msg,
             )
             continue
+        zone_name, forecast_office = zone_meta_by_id.get(zone_id, (None, None))
         zone_forecast = build_nws_zone_forecast(
             zone_id,
             result,
             snow_level_threshold_m=snow_level_threshold_m,
+            zone_name=zone_name,
+            forecast_office=forecast_office,
         )
         zone_forecasts[zone_id] = zone_forecast
         if zone_forecast.updated_at_utc is not None:

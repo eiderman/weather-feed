@@ -10,6 +10,7 @@ from .alerts import (
     evaluate_meteor_shower_alerts,
     evaluate_snapshot_alerts,
     evaluate_synthetic_alerts,
+    evaluate_wind_gust_alert,
 )
 from .config import SiteConfig, load_site_config
 from .cwop import SurfaceObservation, derive_madis_station_id, fetch_cwop_observation
@@ -17,6 +18,7 @@ from .formatting import SourceStatus, round_opt, to_deterministic_json, to_utc_i
 from .nws_fusion import (
     NWSFusionResult,
     build_nws_zone_forecast,
+    classify_nws_alert_category,
     deduplicate_nws_alerts,
     extract_snow_accumulations,
     extract_snow_level_feet,
@@ -42,6 +44,7 @@ __all__ = [
     "build_json_schema",
     "build_nws_zone_forecast",
     "build_weather_snapshot",
+    "classify_nws_alert_category",
     "deduplicate_nws_alerts",
     "derive_madis_station_id",
     "evaluate_air_quality_alert",
@@ -50,6 +53,7 @@ __all__ = [
     "evaluate_meteor_shower_alerts",
     "evaluate_snapshot_alerts",
     "evaluate_synthetic_alerts",
+    "evaluate_wind_gust_alert",
     "export_json_schema",
     "extract_snow_accumulations",
     "extract_snow_level_feet",

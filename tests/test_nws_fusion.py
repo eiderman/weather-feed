@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from weatherstation.nws_fusion import (
+    classify_nws_alert_category,
     deduplicate_nws_alerts,
     extract_snow_accumulations,
     extract_snow_level_feet,
@@ -192,3 +193,26 @@ def test_fetch_nws_fusion_isolates_single_zone_failure() -> None:
         assert result.zone_forecasts["WAZ523"].periods[0].snow_level_in_focus is True
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        ("Winter Storm Warning", "winter"),
+        ("Blizzard Warning", "winter"),
+        ("Red Flag Warning", "fire"),
+        ("Fire Weather Watch", "fire"),
+        ("High Wind Warning", "wind"),
+        ("Wind Advisory", "wind"),
+        ("Flash Flood Watch", "flood"),
+        ("Excessive Heat Warning", "heat"),
+        ("Freeze Warning", "cold"),
+        ("Severe Thunderstorm Warning", "storm"),
+        ("Dense Fog Advisory", "fog"),
+        ("Air Quality Alert", "air_quality"),
+        ("Special Weather Statement", "other"),
+        (None, "other"),
+    ],
+)
+def test_classify_nws_alert_category(event: str | None, expected: str) -> None:
+    assert classify_nws_alert_category(event) == expected
