@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .formatting import round_opt
+from .formatting import round_opt, to_utc_iso
 from .schema import (
     AirQualitySection,
     AstronomySection,
@@ -473,10 +473,25 @@ def evaluate_meteor_shower_alerts(
     return alerts
 
 
+def _valid_until_after_hour(dt_or_iso: datetime | str | None, fallback: datetime | None = None) -> str | None:
+    """Return the exclusive end of a 1-hour closed-open interval [t, t + 1h) in UTC ISO format."""
+    base = dt_or_iso if isinstance(dt_or_iso, datetime) else _parse_utc(dt_or_iso)
+    if base is None:
+        base = fallback
+    if base is None:
+        return None
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    else:
+        base = base.astimezone(timezone.utc)
+    return to_utc_iso(base + timedelta(hours=1))
+
+
 def evaluate_heat_solar_alert(
     *,
     current: CurrentConditions,
     generated_at_utc: str,
+    forecast: ForecastSection | None = None,
     thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
 ) -> SyntheticAlert | None:
     """Evaluate High-Elevation Solar / Heat Stress rule (metric °C and UV index)."""
@@ -525,6 +540,33 @@ def evaluate_heat_solar_alert(
     if current.shortwave_radiation is not None:
         metrics["shortwave_radiation_wm2"] = current.shortwave_radiation
 
+    valid_from_dt = _parse_utc(generated_at_utc)
+    valid_until_utc: str | None = _valid_until_after_hour(valid_from_dt)
+    if forecast is not None and valid_from_dt is not None:
+        last_hot_dt: datetime | None = None
+        for pt in forecast.open_meteo_hourly:
+            pt_time = _parse_utc(pt.time_utc)
+            if pt_time is None or pt_time < valid_from_dt - timedelta(hours=1):
+                continue
+            pt_hot = (
+                pt.apparent_temperature is not None
+                and pt.apparent_temperature >= thresholds.heat_apparent_temp_c
+            ) or (
+                pt.temperature is not None
+                and pt.uv_index is not None
+                and pt.temperature >= thresholds.heat_temp_with_uv_c
+                and pt.uv_index >= thresholds.heat_uv_index_min
+            )
+            if pt_hot:
+                last_hot_dt = pt_time
+            elif pt_time >= valid_from_dt:
+                # First safe hour ends the closed-open interval [valid_from, first_safe)
+                valid_until_utc = to_utc_iso(pt_time)
+                break
+        else:
+            if last_hot_dt is not None:
+                valid_until_utc = _valid_until_after_hour(last_hot_dt)
+
     return SyntheticAlert(
         id="high-elevation-heat-solar",
         category="heat_solar",
@@ -533,7 +575,7 @@ def evaluate_heat_solar_alert(
         title=title,
         summary=summary,
         valid_from_utc=generated_at_utc,
-        valid_until_utc=None,
+        valid_until_utc=valid_until_utc,
         metrics=metrics,
     )
 
@@ -579,6 +621,7 @@ def evaluate_air_quality_alert(
     if air_quality.pm10 is not None:
         metrics["pm10_ugm3"] = air_quality.pm10
 
+    aq_valid_from = air_quality.observed_at_utc or generated_at_utc
     return SyntheticAlert(
         id="wildfire-smoke-air-quality",
         category="air_quality",
@@ -586,8 +629,8 @@ def evaluate_air_quality_alert(
         tone="hazard",
         title=title,
         summary=summary,
-        valid_from_utc=air_quality.observed_at_utc or generated_at_utc,
-        valid_until_utc=None,
+        valid_from_utc=aq_valid_from,
+        valid_until_utc=_valid_until_after_hour(aq_valid_from, fallback=_parse_utc(generated_at_utc)),
         metrics=metrics,
     )
 
@@ -626,12 +669,13 @@ def evaluate_wind_gust_alert(
     peak_gust_mps: float | None = None
     peak_time_utc: str | None = None
     valid_from_utc: str | None = None
-    valid_until_utc: str | None = None
+    last_trigger_dt: datetime | None = None
 
     if current.wind.gusts is not None and current.wind.gusts >= thresholds.wind_gust_info_mps:
         peak_gust_mps = current.wind.gusts
         peak_time_utc = current.wind.observed_at_utc or generated_at_utc
         valid_from_utc = generated_at_utc
+        last_trigger_dt = _parse_utc(generated_at_utc) or now_utc
 
     for pt in forecast.open_meteo_hourly:
         pt_time = _parse_utc(pt.time_utc)
@@ -641,13 +685,17 @@ def evaluate_wind_gust_alert(
             continue
         if valid_from_utc is None:
             valid_from_utc = pt.time_utc
-        valid_until_utc = pt.time_utc
+        if last_trigger_dt is None or pt_time > last_trigger_dt:
+            last_trigger_dt = pt_time
         if peak_gust_mps is None or pt.wind_gusts > peak_gust_mps:
             peak_gust_mps = pt.wind_gusts
             peak_time_utc = pt.time_utc
 
     if peak_gust_mps is None or peak_gust_mps < thresholds.wind_gust_info_mps:
         return None
+
+    # Closed-open interval [valid_from, first_safe_hour) so a single triggering hour spans 1h.
+    valid_until_utc = _valid_until_after_hour(last_trigger_dt, fallback=now_utc)
 
     if peak_gust_mps >= thresholds.wind_gust_warning_mps:
         severity: SyntheticAlertSeverity = "warning"
@@ -731,6 +779,7 @@ def evaluate_synthetic_alerts(
     heat_alert = evaluate_heat_solar_alert(
         current=current,
         generated_at_utc=generated_at_utc,
+        forecast=forecast,
         thresholds=thresholds,
     )
     if heat_alert is not None:

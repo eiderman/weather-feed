@@ -491,6 +491,31 @@ def test_heat_solar_alert_rules(
         assert alert.id == "high-elevation-heat-solar"
         assert alert.category == "heat_solar"
         assert alert.severity == expected_severity
+        assert alert.valid_from_utc == "2026-07-15T21:00:00Z"
+        assert alert.valid_until_utc == "2026-07-15T22:00:00Z"
+
+
+def test_heat_solar_closed_open_until_first_safe_hour() -> None:
+    current = CurrentConditions(
+        apparent_temperature=ResolvedMetric(value=34.0, source="open_meteo"),
+        temperature=ResolvedMetric(value=29.0, source="open_meteo"),
+        uv_index=8.5,
+    )
+    forecast = ForecastSection(
+        open_meteo_hourly=[
+            HourlyForecastItem(time_utc="2026-07-15T21:00:00Z", apparent_temperature=34.0, temperature=29.0, uv_index=8.5),
+            HourlyForecastItem(time_utc="2026-07-15T22:00:00Z", apparent_temperature=33.0, temperature=28.0, uv_index=7.0),
+            HourlyForecastItem(time_utc="2026-07-15T23:00:00Z", apparent_temperature=30.0, temperature=26.0, uv_index=5.0),
+        ]
+    )
+    alert = evaluate_heat_solar_alert(
+        current=current,
+        generated_at_utc="2026-07-15T21:00:00Z",
+        forecast=forecast,
+    )
+    assert alert is not None
+    assert alert.valid_from_utc == "2026-07-15T21:00:00Z"
+    assert alert.valid_until_utc == "2026-07-15T23:00:00Z"
 
 
 # ---------------------------------------------------------------------------
@@ -525,6 +550,8 @@ def test_air_quality_alert_rules(
         assert alert.id == "wildfire-smoke-air-quality"
         assert alert.category == "air_quality"
         assert alert.severity == expected_severity
+        assert alert.valid_from_utc == "2026-08-20T20:00:00Z"
+        assert alert.valid_until_utc == "2026-08-20T21:00:00Z"
 
 
 def test_air_quality_none_safe_noop() -> None:
@@ -581,6 +608,20 @@ def test_wind_gust_alert_rules(
         assert alert.tone == "hazard"
         assert alert.severity == expected_severity
         assert alert.metrics["peak_gust_mph"] >= 20
+        assert alert.valid_from_utc is not None
+        assert alert.valid_until_utc is not None
+        assert alert.valid_until_utc > alert.valid_from_utc
+        if name == "gust_20mph_info":
+            assert (alert.valid_from_utc, alert.valid_until_utc) == (
+                "2026-12-27T20:00:00Z",
+                "2026-12-27T21:00:00Z",
+            )
+        elif name in {"hourly_gust_26mph_advisory", "hourly_gust_36mph_warning"}:
+            # Single triggering hour 21:00Z -> closed-open [21:00Z, 22:00Z)
+            assert (alert.valid_from_utc, alert.valid_until_utc) == (
+                "2026-12-27T21:00:00Z",
+                "2026-12-27T22:00:00Z",
+            )
 
 
 # ---------------------------------------------------------------------------
