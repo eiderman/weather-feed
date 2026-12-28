@@ -42,11 +42,13 @@ def test_install_dry_run_system_mode_uses_current_user_and_no_hardcoded_python(t
     assert proc.returncode == 0, proc.stderr
     out = proc.stdout
 
-    assert f"User={user}" in out
-    assert f"EnvironmentFile={env_file}" in out
-    assert f"ExecStart={venv_dir}/bin/weatherstation publish --push" in out
+    lines = out.splitlines()
+    assert f"User={user}" in lines
+    assert f"WorkingDirectory={REPO_ROOT}" in lines
+    assert f"EnvironmentFile={env_file}" in lines
+    assert f"ExecStart={venv_dir}/bin/weatherstation publish --push" in lines
     assert 'WEATHERSTATION_SOURCES__NWS__USER_AGENT="(test-app, test@example.com)"' in out
-    assert "OnCalendar=hourly" in out
+    assert "OnCalendar=hourly" in lines
     assert "--python 3.12" not in out
     assert "PrivateTmp=" not in out
     assert "IOSchedulingClass=" not in out

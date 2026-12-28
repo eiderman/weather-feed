@@ -169,15 +169,16 @@ EOF
 render_service() {
   local mode="$1"
   local template="${REPO_DIR}/deploy/weatherstation-collect.service"
+  local nl=$'\n'
   local user_directives=""
   local wanted_by="default.target"
   if [[ "${mode}" == "system" ]]; then
-    user_directives="User=${TARGET_USER}\nGroup=${TARGET_GROUP}\n"
+    user_directives="User=${TARGET_USER}${nl}Group=${TARGET_GROUP}${nl}"
     wanted_by="multi-user.target"
   fi
   local content
   content="$(cat "${template}")"
-  content="${content//@USER_DIRECTIVES@/$(printf '%b' "${user_directives}")}"
+  content="${content//@USER_DIRECTIVES@/${user_directives}}"
   content="${content//@REPO_DIR@/${REPO_DIR}}"
   content="${content//@ENV_FILE@/${ENV_FILE}}"
   content="${content//@VENV_DIR@/${VENV_DIR}}"
