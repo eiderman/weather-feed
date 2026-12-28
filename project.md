@@ -12,7 +12,7 @@ Old Blewett Pass
 ## Notes
 
 * In the mountains, so elevation and local topography have a major impact.
-* On the border of 2 NWS zones and so very important weather alerts occassionally aren't displayed.  Zones WAZ523 and WAZ048
+* On the border of 2 NWS zones and so very important weather alerts occassionally aren't displayed.  Zones WAZ522 and WAZ048
 * Most accurate estimate of snow fall has been Zone forecasts and we snow level of 4500-5000 is often more indicitive of our actual snow expectations. 
 * We want Aurora forecast as well and especially want to generate synthetic alerts for unique opportunities (high numbers at that latitude, clear skies)
 * It would be nice to know about other astronomical events (such as meteor showers) that are visible.

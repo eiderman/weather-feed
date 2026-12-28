@@ -47,8 +47,8 @@ class SiteConfig(BaseModel):
     longitude: float = -120.6734
     elevation_m: int | None = 1308
     timezone: str = "America/Los_Angeles"
-    nws_alert_zones: tuple[str, ...] = ("WAZ523", "WAZ048")
-    nws_snow_zones: tuple[str, ...] = ("WAZ523", "WAZ048")
+    nws_alert_zones: tuple[str, ...] = ("WAZ522", "WAZ048")
+    nws_snow_zones: tuple[str, ...] = ("WAZ522", "WAZ048")
     snow_level_threshold_m: int = 1524
     snotel_triplet: str | None = "352:WA:SNTL"
     cwop_station_id: str | None = "GW3895"

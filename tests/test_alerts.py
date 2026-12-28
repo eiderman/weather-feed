@@ -14,6 +14,7 @@ from weatherstation.alerts import (
     evaluate_meteor_shower_alerts,
     evaluate_snapshot_alerts,
     evaluate_synthetic_alerts,
+    evaluate_wind_gust_alert,
 )
 from weatherstation.schema import (
     AirQualitySection,
@@ -27,8 +28,10 @@ from weatherstation.schema import (
     KpForecastItem,
     LocationInfo,
     MeteorShowerItem,
+    NWSAlertItem,
     OvationSummaryItem,
     ResolvedMetric,
+    ResolvedWind,
     SnapshotMeta,
     SolarWindItem,
     SunMoonItem,
@@ -526,6 +529,58 @@ def test_air_quality_alert_rules(
 
 def test_air_quality_none_safe_noop() -> None:
     assert evaluate_air_quality_alert(air_quality=None, generated_at_utc="2026-08-20T20:00:00Z") is None
+
+
+# ---------------------------------------------------------------------------
+# 5. Wind Gusts (20+ mph info -> 25+ mph advisory -> 35+ mph warning)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "current_gust_mps", "hourly_gust_mps", "nws_events", "expected_severity"),
+    [
+        ("below_20mph_no_alert", 8.0, 8.5, [], None),
+        ("gust_20mph_info", 9.0, 8.0, [], "info"),
+        ("hourly_gust_26mph_advisory", 5.0, 11.6, [], "advisory"),
+        ("hourly_gust_36mph_warning", 5.0, 16.1, [], "warning"),
+        ("suppressed_by_nws_wind_advisory", 16.5, 17.0, ["Wind Advisory"], None),
+        ("suppressed_by_nws_weather_warning", 16.5, 17.0, ["Winter Storm Warning"], None),
+    ],
+)
+def test_wind_gust_alert_rules(
+    name: str,
+    current_gust_mps: float,
+    hourly_gust_mps: float,
+    nws_events: list[str],
+    expected_severity: str | None,
+) -> None:
+    now = datetime(2026, 12, 27, 20, 0, tzinfo=timezone.utc)
+    current = CurrentConditions(
+        temperature=ResolvedMetric(value=-1.0, source="snotel"),
+        wind=ResolvedWind(speed=5.0, gusts=current_gust_mps, source="open_meteo"),
+    )
+    forecast = ForecastSection(
+        open_meteo_hourly=[
+            HourlyForecastItem(time_utc="2026-12-27T21:00:00Z", wind_gusts=hourly_gust_mps, temperature=-1.0),
+        ]
+    )
+    nws_alerts = [NWSAlertItem(id=f"nws-{i}", event=ev) for i, ev in enumerate(nws_events)]
+    alert = evaluate_wind_gust_alert(
+        current=current,
+        forecast=forecast,
+        nws_alerts=nws_alerts,
+        now_utc=now,
+        generated_at_utc="2026-12-27T20:00:00Z",
+    )
+    if expected_severity is None:
+        assert alert is None, f"Expected no wind alert for {name}, got {alert}"
+    else:
+        assert alert is not None
+        assert alert.id == "wind-gusts"
+        assert alert.category == "wind"
+        assert alert.tone == "hazard"
+        assert alert.severity == expected_severity
+        assert alert.metrics["peak_gust_mph"] >= 20
 
 
 # ---------------------------------------------------------------------------

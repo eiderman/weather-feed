@@ -1710,6 +1710,23 @@
           "default": null,
           "title": "Area Desc"
         },
+        "category": {
+          "default": "other",
+          "enum": [
+            "wind",
+            "winter",
+            "fire",
+            "flood",
+            "heat",
+            "cold",
+            "storm",
+            "fog",
+            "air_quality",
+            "other"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
         "certainty": {
           "anyOf": [
             {
@@ -1886,7 +1903,7 @@
     },
     "NWSZoneForecast": {
       "additionalProperties": false,
-      "description": "Zone forecast for a single NWS forecast zone (e.g. WAZ523 or WAZ048).",
+      "description": "Zone forecast for a single NWS forecast zone (e.g. WAZ522 or WAZ048).",
       "properties": {
         "forecast_office": {
           "anyOf": [
@@ -2946,6 +2963,7 @@
             "info",
             "advisory",
             "watch",
+            "warning",
             "prime"
           ],
           "title": "Severity",

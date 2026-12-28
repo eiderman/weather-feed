@@ -161,7 +161,7 @@ def _mock_nws_handler(*, cwop_active: bool = False, cwop_temp_c: float = 15.0) -
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/alerts/active":
             zone = request.url.params.get("zone")
-            if zone in {"WAZ523", "WAZ048"}:
+            if zone in {"WAZ522", "WAZ048"}:
                 return httpx.Response(
                     200,
                     json={
@@ -178,7 +178,7 @@ def _mock_nws_handler(*, cwop_active: bool = False, cwop_temp_c: float = 15.0) -
                         ]
                     },
                 )
-        if request.url.path == "/zones/forecast/WAZ523/forecast":
+        if request.url.path == "/zones/forecast/WAZ522/forecast":
             return httpx.Response(
                 200,
                 json={
@@ -424,12 +424,14 @@ def test_full_mocked_aggregation_and_byte_stability(caplog: pytest.LogCaptureFix
 
     # NWS border-zone fusion deduplicated alert across both zones
     assert len(snap1.alerts.nws) == 1
-    assert snap1.alerts.nws[0].zones == ["WAZ048", "WAZ523"]
-    assert set(snap1.forecast.nws_zones.keys()) == {"WAZ048", "WAZ523"}
-    assert snap1.forecast.nws_zones["WAZ523"].periods[0].snow_level_in_focus is True
+    assert snap1.alerts.nws[0].zones == ["WAZ048", "WAZ522"]
+    assert set(snap1.forecast.nws_zones.keys()) == {"WAZ048", "WAZ522"}
+    assert snap1.forecast.nws_zones["WAZ522"].periods[0].snow_level_in_focus is True
 
-    # Synthetic alerts engine wired end-to-end (daytime aurora skipped; snow level stays in forecast)
-    assert snap1.alerts.synthetic == []
+    # Synthetic alerts engine wired end-to-end (daytime aurora skipped; 22 mph gusts trigger wind info alert)
+    assert [a.id for a in snap1.alerts.synthetic] == ["wind-gusts"]
+    assert snap1.alerts.synthetic[0].severity == "info"
+    assert snap1.alerts.synthetic[0].metrics["peak_gust_mph"] == 22
 
     # Open-Meteo hourly filtered from current hour (18:00Z = 10:00 PST), daily filtered from today
     assert [pt.time_utc for pt in snap1.forecast.open_meteo_hourly] == [
@@ -704,7 +706,7 @@ def test_minimal_location_config_with_optional_sources_disabled() -> None:
 def test_site_config_loads_blewett_file_and_supports_non_us_without_nws() -> None:
     blewett = SiteConfig.load(REPO_ROOT / "sites" / "old_blewett_pass.json")
     assert blewett.site_name == "Old Blewett Pass"
-    assert blewett.nws_alert_zones == ("WAZ523", "WAZ048")
+    assert blewett.nws_alert_zones == ("WAZ522", "WAZ048")
     assert blewett.snotel_triplet == "352:WA:SNTL"
 
     # Non-US location: no NWS zones, no SNOTEL, no CWOP, no elevation override, no NWS_USER_AGENT

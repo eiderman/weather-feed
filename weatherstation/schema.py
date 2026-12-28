@@ -12,8 +12,20 @@ from .formatting import SourceStatus, to_deterministic_json
 
 SCHEMA_VERSION: Literal["1.0"] = "1.0"
 
-SyntheticAlertSeverity = Literal["info", "advisory", "watch", "prime"]
+SyntheticAlertSeverity = Literal["info", "advisory", "watch", "warning", "prime"]
 SyntheticAlertTone = Literal["hazard", "opportunity"]
+NWSAlertCategory = Literal[
+    "wind",
+    "winter",
+    "fire",
+    "flood",
+    "heat",
+    "cold",
+    "storm",
+    "fog",
+    "air_quality",
+    "other",
+]
 ObservationSourceName = Literal["cwop", "snotel", "open_meteo"]
 CwopStatus = Literal["active", "stale", "offline"]
 SnotelDurationName = Literal["daily", "hourly"]
@@ -54,6 +66,7 @@ class NWSAlertItem(_SnapshotModel):
 
     id: str
     event: str | None = None
+    category: NWSAlertCategory = "other"
     severity: str | None = None
     certainty: str | None = None
     urgency: str | None = None
@@ -168,7 +181,7 @@ class NWSZonePeriod(_SnapshotModel):
 
 
 class NWSZoneForecast(_SnapshotModel):
-    """Zone forecast for a single NWS forecast zone (e.g. WAZ523 or WAZ048)."""
+    """Zone forecast for a single NWS forecast zone (e.g. WAZ522 or WAZ048)."""
 
     zone_id: str
     zone_name: str | None = None

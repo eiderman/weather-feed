@@ -1544,6 +1544,7 @@ async def build_weather_snapshot(
     synthetic_alerts = evaluate_synthetic_alerts(
         current=current_conditions,
         forecast=forecast_section,
+        nws_alerts=nws_alerts,
         air_quality=air_quality_section,
         aurora=aurora_section,
         astronomy=astronomy_section,

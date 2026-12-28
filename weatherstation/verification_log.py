@@ -413,7 +413,7 @@ def extract_forecast_records(snapshot: WeatherSnapshot) -> list[ForecastRecord]:
                     )
                 )
 
-    # 3. NWS zone forecasts (e.g. nws:WAZ523, nws:WAZ048)
+    # 3. NWS zone forecasts (e.g. nws:WAZ522, nws:WAZ048)
     for zone_id, zone_forecast in sorted(snapshot.forecast.nws_zones.items()):
         records.extend(
             _extract_nws_zone_forecasts(
@@ -974,7 +974,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--source",
         default=None,
-        help="Optional forecast source filter (e.g., open_meteo, nws:WAZ523, nws:WAZ048)",
+        help="Optional forecast source filter (e.g., open_meteo, nws:WAZ522, nws:WAZ048)",
     )
     parser.add_argument(
         "--obs-source",

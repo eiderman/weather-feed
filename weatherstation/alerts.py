@@ -16,6 +16,7 @@ from .schema import (
     DarknessWindowItem,
     ForecastSection,
     HourlyForecastItem,
+    NWSAlertItem,
     SyntheticAlert,
     SyntheticAlertSeverity,
     WeatherSnapshot,
@@ -23,9 +24,10 @@ from .schema import (
 
 _SEVERITY_RANK: dict[SyntheticAlertSeverity, int] = {
     "prime": 0,
-    "watch": 1,
-    "advisory": 2,
-    "info": 3,
+    "warning": 1,
+    "watch": 2,
+    "advisory": 3,
+    "info": 4,
 }
 
 _GEOMAGNETIC_ALERT_KEYWORDS: tuple[str, ...] = (
@@ -84,6 +86,12 @@ class AlertThresholds:
     aq_pm2_5_min_ugm3: float = 35.5
     aq_watch_us_aqi_min: float = 151.0
     aq_watch_pm2_5_min_ugm3: float = 55.5
+
+    # 5. Wind Gusts (m/s; NWS ZFP terminology: 20+ mph info, 25+ mph advisory, 35+ mph warning)
+    wind_gust_info_mps: float = 8.94  # 20 mph
+    wind_gust_advisory_mps: float = 11.18  # 25 mph
+    wind_gust_warning_mps: float = 15.65  # 35 mph
+    wind_gust_lookahead_hours: int = 24
 
 
 DEFAULT_ALERT_THRESHOLDS = AlertThresholds()
@@ -584,10 +592,105 @@ def evaluate_air_quality_alert(
     )
 
 
+def _nws_wind_zfp_term(gust_mps: float) -> str:
+    """Map wind gust speed (m/s) to NWS descriptive wind terminology (wind-only)."""
+    mph = gust_mps * 2.23694
+    if mph >= 40.0:
+        return "Strong Winds"
+    if mph >= 35.0:
+        return "Very Windy"
+    if mph >= 25.0:
+        return "Windy"
+    return "Breezy / Gusty"
+
+
+def evaluate_wind_gust_alert(
+    *,
+    current: CurrentConditions,
+    forecast: ForecastSection,
+    nws_alerts: Sequence[NWSAlertItem] = (),
+    now_utc: datetime,
+    generated_at_utc: str,
+    thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
+) -> SyntheticAlert | None:
+    """Evaluate Wind Gust alert (20+ mph info -> 25+ mph advisory -> 35+ mph warning).
+
+    Suppressed whenever an active NWS weather warning or wind alert is already present.
+    """
+    for nws_alert in nws_alerts:
+        event_lower = (nws_alert.event or "").lower()
+        if "warning" in event_lower or "wind" in event_lower:
+            return None
+
+    window_end = now_utc + timedelta(hours=thresholds.wind_gust_lookahead_hours)
+    peak_gust_mps: float | None = None
+    peak_time_utc: str | None = None
+    valid_from_utc: str | None = None
+    valid_until_utc: str | None = None
+
+    if current.wind.gusts is not None and current.wind.gusts >= thresholds.wind_gust_info_mps:
+        peak_gust_mps = current.wind.gusts
+        peak_time_utc = current.wind.observed_at_utc or generated_at_utc
+        valid_from_utc = generated_at_utc
+
+    for pt in forecast.open_meteo_hourly:
+        pt_time = _parse_utc(pt.time_utc)
+        if pt_time is None or pt_time < now_utc - timedelta(hours=1) or pt_time > window_end:
+            continue
+        if pt.wind_gusts is None or pt.wind_gusts < thresholds.wind_gust_info_mps:
+            continue
+        if valid_from_utc is None:
+            valid_from_utc = pt.time_utc
+        valid_until_utc = pt.time_utc
+        if peak_gust_mps is None or pt.wind_gusts > peak_gust_mps:
+            peak_gust_mps = pt.wind_gusts
+            peak_time_utc = pt.time_utc
+
+    if peak_gust_mps is None or peak_gust_mps < thresholds.wind_gust_info_mps:
+        return None
+
+    if peak_gust_mps >= thresholds.wind_gust_warning_mps:
+        severity: SyntheticAlertSeverity = "warning"
+        title = "Strong Wind Gusts Warning"
+    elif peak_gust_mps >= thresholds.wind_gust_advisory_mps:
+        severity = "advisory"
+        title = "Windy Conditions Advisory"
+    else:
+        severity = "info"
+        title = "Gusty Winds"
+
+    zfp_term = _nws_wind_zfp_term(peak_gust_mps)
+    peak_mph = round(peak_gust_mps * 2.23694)
+    summary = f"{zfp_term} conditions with gusts up to {peak_mph} mph ({peak_gust_mps:.1f} m/s) expected."
+
+    metrics: dict[str, Any] = {
+        "peak_gust_mps": round_opt(peak_gust_mps, 1),
+        "peak_gust_mph": peak_mph,
+        "zfp_term": zfp_term,
+    }
+    if peak_time_utc is not None:
+        metrics["peak_gust_time_utc"] = peak_time_utc
+    if current.wind.gusts is not None:
+        metrics["current_gust_mps"] = round_opt(current.wind.gusts, 1)
+
+    return SyntheticAlert(
+        id="wind-gusts",
+        category="wind",
+        severity=severity,
+        tone="hazard",
+        title=title,
+        summary=summary,
+        valid_from_utc=valid_from_utc or generated_at_utc,
+        valid_until_utc=valid_until_utc,
+        metrics=metrics,
+    )
+
+
 def evaluate_synthetic_alerts(
     *,
     current: CurrentConditions,
     forecast: ForecastSection,
+    nws_alerts: Sequence[NWSAlertItem] = (),
     air_quality: AirQualitySection | None = None,
     aurora: AuroraSection | None = None,
     astronomy: AstronomySection | None = None,
@@ -641,6 +744,17 @@ def evaluate_synthetic_alerts(
     if aq_alert is not None:
         results.append(aq_alert)
 
+    wind_alert = evaluate_wind_gust_alert(
+        current=current,
+        forecast=forecast,
+        nws_alerts=nws_alerts,
+        now_utc=resolved_now,
+        generated_at_utc=generated_at_utc,
+        thresholds=thresholds,
+    )
+    if wind_alert is not None:
+        results.append(wind_alert)
+
     results.sort(key=lambda item: (_SEVERITY_RANK.get(item.severity, 99), item.category, item.id))
     return results
 
@@ -654,6 +768,7 @@ def evaluate_snapshot_alerts(
     return evaluate_synthetic_alerts(
         current=snapshot.current,
         forecast=snapshot.forecast,
+        nws_alerts=snapshot.alerts.nws,
         air_quality=snapshot.air_quality,
         aurora=snapshot.aurora,
         astronomy=snapshot.astronomy,

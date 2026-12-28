@@ -27,8 +27,8 @@ def test_site_config_defaults() -> None:
     assert cfg.elevation_m == 1308
     assert cfg.elevation.m == 1308.0
     assert cfg.timezone == "America/Los_Angeles"
-    assert cfg.nws_alert_zones == ("WAZ523", "WAZ048")
-    assert cfg.nws_snow_zones == ("WAZ523", "WAZ048")
+    assert cfg.nws_alert_zones == ("WAZ522", "WAZ048")
+    assert cfg.nws_snow_zones == ("WAZ522", "WAZ048")
     assert cfg.snow_level_threshold_m == 1524
     assert cfg.snow_level_threshold.m == 1524.0
     assert cfg.snotel_triplet == "352:WA:SNTL"
@@ -44,7 +44,7 @@ def test_site_config_file_and_env_precedence(tmp_path: Path) -> None:
             {
                 "site_name": "Custom Pass",
                 "elevation_m": 1350,
-                "nws_alert_zones": ["waz523", "waz048"],
+                "nws_alert_zones": ["waz522", "waz048"],
                 "cadence_minutes": 30,
             }
         ),
@@ -55,15 +55,15 @@ def test_site_config_file_and_env_precedence(tmp_path: Path) -> None:
         config_path=config_file,
         env={
             "WEATHERSTATION_ELEVATION_M": "1400",
-            "WEATHERSTATION_NWS_SNOW_ZONES": "WAZ523",
+            "WEATHERSTATION_NWS_SNOW_ZONES": "WAZ522",
             "WEATHERSTATION_CADENCE_MINUTES": "15",
         },
     )
     assert cfg.site_name == "Custom Pass"
     assert cfg.elevation_m == 1400
     assert cfg.elevation.m == 1400.0
-    assert cfg.nws_alert_zones == ("WAZ523", "WAZ048")
-    assert cfg.nws_snow_zones == ("WAZ523",)
+    assert cfg.nws_alert_zones == ("WAZ522", "WAZ048")
+    assert cfg.nws_snow_zones == ("WAZ522",)
     assert cfg.cadence_minutes == 15
 
 
