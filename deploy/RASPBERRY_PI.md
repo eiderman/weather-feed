@@ -83,6 +83,8 @@ sudo systemctl start weatherstation-collect.service
 journalctl -u weatherstation-collect.service -n 50 --no-pager
 ```
 
+*(If `systemctl start` fails with `result 'resources'`, run `journalctl -xeu weatherstation-collect.service` — this usually means `EnvironmentFile=` in the unit points to a missing path; re-run `./deploy/install.sh` to re-render the unit for your current user and checkout path.)*
+
 *(Prefer cron over `systemd`? See `deploy/crontab.example`.)*
 
 ## 5. Forecast Verification Report (Optional)
