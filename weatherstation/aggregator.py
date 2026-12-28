@@ -23,7 +23,12 @@ from astronomy import (
 )
 from open_meteo import AirQualityResponse, ForecastResponse, OpenMeteoClient
 from snotel import AWDBClient, Duration, SnotelSQLiteStore, SnotelSummary, summarize_snotel_live, update_history
-from snotel.sync import HistoricalComparison, HistoricalMetricStats, SnotelDeltas
+from snotel.sync import (
+    DEFAULT_SUMMARY_ELEMENTS,
+    HistoricalComparison,
+    HistoricalMetricStats,
+    SnotelDeltas,
+)
 from weatherstation_nws import NWSClient
 from weatherstation_units import CANONICAL_METRIC_UNITS, degrees_to_cardinal
 
@@ -901,6 +906,7 @@ async def _fetch_snotel_bundle(
                             station_triplet=station_triplet,
                             user_agent=user_agent,
                             duration=db_duration_enum,
+                            elements=list(DEFAULT_SUMMARY_ELEMENTS),
                             awdb_client=active_client,
                         ),
                         timeout=timeout,

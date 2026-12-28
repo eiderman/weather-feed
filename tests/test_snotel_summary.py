@@ -403,3 +403,84 @@ def test_clean_hourly_series_rejects_ultrasonic_spikes_and_smooths() -> None:
     # Latest cleaned & 3-hour-median-smoothed reading should be median(21.0, 20.0, 21.0) == 21.0
     assert cleaned[-1][1] == pytest.approx(21.0)
 
+
+def test_poison_element_bisect_and_zdum_filtering(tmp_path: Path) -> None:
+    """An unsupported NRCS element (e.g. ZDUM) must not poison TMIN/WTEQ in the same chunk."""
+    from snotel.sync import get_elements_for_duration
+
+    async def _run() -> None:
+        triplet = "352:WA:SNTL"
+        db_path = tmp_path / "poison_chunk.sqlite"
+        station_payload = [
+            {
+                "stationTriplet": triplet,
+                "stationElements": [
+                    {"elementCode": "TMAX", "durationName": "DAILY", "beginDate": "2026-02-20 00:00"},
+                    {"elementCode": "TMIN", "durationName": "DAILY", "beginDate": "2026-02-20 00:00"},
+                    {"elementCode": "WTEQ", "durationName": "DAILY", "beginDate": "2026-02-20 00:00"},
+                    {"elementCode": "ZDUM", "durationName": "DAILY", "beginDate": "2026-02-20 00:00"},
+                ],
+            }
+        ]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = str(request.url)
+            if "/services/v1/stations" in path:
+                return httpx.Response(200, json=station_payload)
+            if "/reportGenerator/view_csv/" in path:
+                # Simulate NRCS returning an empty CSV whenever BADX is in the batch
+                if "BADX::" in path:
+                    return httpx.Response(200, text="# empty due to unsupported element\n")
+                if "TMIN::" in path and "WTEQ::" in path:
+                    csv_text = (
+                        "Date,Air Temperature Minimum (degF),Air Temperature Minimum QC Flag,"
+                        "Air Temperature Minimum QA Flag,Snow Water Equivalent (in) Start of Day Values,"
+                        "Snow Water Equivalent QC Flag Start of Day Values,"
+                        "Snow Water Equivalent QA Flag Start of Day Values\n"
+                        "2026-02-20,22.5,V,U,4.5,V,U\n"
+                    )
+                    return httpx.Response(200, text=csv_text)
+                if "TMIN::" in path:
+                    return httpx.Response(
+                        200,
+                        text="Date,Air Temperature Minimum (degF),Air Temperature Minimum QC Flag,Air Temperature Minimum QA Flag\n2026-02-20,22.5,V,U\n",
+                    )
+                if "WTEQ::" in path:
+                    return httpx.Response(
+                        200,
+                        text="Date,Snow Water Equivalent (in) Start of Day Values,Snow Water Equivalent QC Flag Start of Day Values,Snow Water Equivalent QA Flag Start of Day Values\n2026-02-20,4.5,V,U\n",
+                    )
+                return httpx.Response(200, text="# no data\n")
+            return httpx.Response(404)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as async_client:
+            awdb = AWDBClient("(test, test@example.com)", client=async_client, base_url="https://example.test")
+
+            # 1. get_elements_for_duration filters out ZDUM automatically
+            els = await get_elements_for_duration(station_triplet=triplet, duration=Duration.DAILY, awdb_client=awdb)
+            assert "ZDUM" not in els
+            assert set(els) == {"TMAX", "TMIN", "WTEQ"}
+
+            # 2. Even if an unknown bad element ("BADX") is passed in a batch alongside TMIN & WTEQ,
+            # _sync_windows bisects the empty batch so TMIN & WTEQ still populate cleanly.
+            changed = await replace_history(
+                db_path=db_path,
+                station_triplet=triplet,
+                user_agent="(test, test@example.com)",
+                elements=["TMIN", "WTEQ", "BADX"],
+                chunk_size=10,
+                progress=False,
+                awdb_client=awdb,
+            )
+            assert changed >= 1
+
+        store = SnotelSQLiteStore(db_path)
+        summary = await store.get_summary(triplet, duration=Duration.DAILY)
+        assert summary.tmin is not None and summary.tmin.f == pytest.approx(22.5)
+        assert summary.wteq is not None and summary.wteq.in_ == pytest.approx(4.5)
+        # BADX returned 0 observations so its watermark must NOT be stamped
+        assert await store.get_latest_timestamp(triplet, "BADX", duration=Duration.DAILY) is None
+        assert await store.get_latest_timestamp(triplet, "TMIN", duration=Duration.DAILY) is not None
+
+    asyncio.run(_run())
+

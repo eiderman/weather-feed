@@ -30,6 +30,7 @@ from .client import (
 
 DEFAULT_SUMMARY_ELEMENTS: tuple[str, ...] = ("SNWD", "WTEQ", "TOBS", "TMAX", "TMIN", "PREC")
 DEFAULT_HOURLY_SUMMARY_ELEMENTS: tuple[str, ...] = ("SNWD", "WTEQ", "TOBS", "PREC")
+IGNORED_REPORT_ELEMENTS: frozenset[str] = frozenset({"ZDUM"})
 REJECTED_QC_FLAGS: frozenset[str] = frozenset({"S", "R"})
 
 ELEMENT_COLUMN_MAP: dict[str, str] = {
@@ -575,6 +576,7 @@ async def get_elements_for_duration(
         if isinstance(item, dict)
         and str(item.get("durationName", "")).upper() == duration_name
         and item.get("elementCode")
+        and str(item.get("elementCode")).upper() not in IGNORED_REPORT_ELEMENTS
     }
     return sorted(matching)
 
@@ -835,29 +837,47 @@ async def _sync_windows(
         queue.put_nowait(job)
 
     total_changed = 0
-    all_latest: datetime | None = None
+    latest_by_element: dict[str, datetime] = {}
     completed = 0
 
+    async def _fetch_batch_resilient(
+        batch: list[str],
+        begin: str,
+        end: str,
+    ) -> list[SnotelObservation]:
+        observations = await client.get_data_for_elements(
+            station_triplet,
+            elements=batch,
+            begin_date=begin,
+            end_date=end,
+            duration=duration_enum.value,
+        )
+        if observations or len(batch) <= 1:
+            return observations
+        # NRCS Report Generator silently returns an empty CSV (HTTP 200) if any single
+        # element in the batch is unsupported/invalid. Bisect to isolate bad elements
+        # so they never poison valid neighbors (e.g. TMIN/WTEQ alongside ZDUM).
+        mid = len(batch) // 2
+        left = await _fetch_batch_resilient(batch[:mid], begin, end)
+        right = await _fetch_batch_resilient(batch[mid:], begin, end)
+        return [*left, *right]
+
     async def _worker() -> None:
-        nonlocal total_changed, all_latest, completed
+        nonlocal total_changed, completed
         while True:
             try:
                 batch_idx, batch, window_idx, begin, end = queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
-            observations = await client.get_data_for_elements(
-                station_triplet,
-                elements=batch,
-                begin_date=begin,
-                end_date=end,
-                duration=duration_enum.value,
-            )
+            observations = await _fetch_batch_resilient(batch, begin, end)
             changed = await store.upsert_observations(observations)
-            latest = max((item.end_date for item in observations), default=None)
             completed += 1
             total_changed += changed
-            if latest is not None and (all_latest is None or latest > all_latest):
-                all_latest = latest
+            for item in observations:
+                code = item.element_code.upper()
+                prev = latest_by_element.get(code)
+                if prev is None or item.end_date > prev:
+                    latest_by_element[code] = item.end_date
             if progress:
                 print(
                     f"[{mode}] {completed}/{total_jobs} "
@@ -876,9 +896,8 @@ async def _sync_windows(
         await asyncio.gather(*workers, return_exceptions=True)
         raise
 
-    if all_latest is not None:
-        for code in selected_elements:
-            await store.set_latest_timestamp(station_triplet, code, all_latest)
+    for code, latest_dt in latest_by_element.items():
+        await store.set_latest_timestamp(station_triplet, code, latest_dt)
     return total_changed
 
 
