@@ -102,7 +102,7 @@ class OpenMeteoClient:
         self._sleep = sleep
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(
-            timeout=self.timeout,
+            timeout=httpx.Timeout(self.timeout, connect=min(10.0, self.timeout)),
             headers={"Accept": "application/json"},
         )
 

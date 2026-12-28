@@ -759,6 +759,13 @@ def _resolve_current_conditions(
     return conditions
 
 
+def _per_attempt_timeout(outer_timeout: float) -> float:
+    """Choose a per-request HTTP timeout shorter than `outer_timeout` so retries can run."""
+    if outer_timeout <= 5.0:
+        return outer_timeout
+    return min(15.0, max(5.0, outer_timeout / 2.5))
+
+
 async def _fetch_open_meteo_bundle(
     config: SiteConfig,
     *,
@@ -799,7 +806,7 @@ async def _fetch_open_meteo_bundle(
 
     if client is not None:
         return await _run(client)
-    async with OpenMeteoClient(timeout=timeout) as owned:
+    async with OpenMeteoClient(timeout=_per_attempt_timeout(timeout)) as owned:
         return await _run(owned)
 
 
@@ -892,6 +899,7 @@ async def _fetch_snotel_bundle(
                         update_history(
                             db_path=snotel_db,
                             station_triplet=station_triplet,
+                            user_agent=user_agent,
                             duration=db_duration_enum,
                             awdb_client=active_client,
                         ),
@@ -1056,7 +1064,7 @@ async def _fetch_nws_and_cwop_bundle(
     if not resolved_ua:
         return None, None
 
-    async with NWSClient(resolved_ua, timeout=timeout) as owned:
+    async with NWSClient(resolved_ua, timeout=_per_attempt_timeout(timeout)) as owned:
         return await _run(owned)
 
 
@@ -1165,7 +1173,7 @@ async def build_weather_snapshot(
     include_ovation: bool = True,
     include_solar_wind: bool = True,
     now: datetime | None = None,
-    source_timeout_seconds: float = 20.0,
+    source_timeout_seconds: float = 45.0,
     hourly_forecast_hours: int = 48,
     air_quality_hours: int = 24,
 ) -> WeatherSnapshot:

@@ -50,19 +50,20 @@ Publish `weather.json` to `eiderman/blewett_weather` (`git@github.com:eiderman/b
    cat ~/.ssh/weatherstation_deploy.pub
    ```
 3. Add the public key to `eiderman/blewett_weather` under **Settings -> Deploy keys** with **Allow write access** checked.
-4. Configure `~/.ssh/config` on the Pi:
+4. Configure `~/.ssh/config` on the Pi (if using a dedicated deploy key):
    ```sshconfig
-   Host github-weather-pages
+   Host github.com
      HostName github.com
      User git
      IdentityFile ~/.ssh/weatherstation_deploy
      IdentitiesOnly yes
    ```
-5. Clone the Pages repo and set commit identity:
+5. Clone the Pages repo, set commit identity, and enable `core.fsync` to protect against SD-card corruption on power loss:
    ```bash
-   git clone git@github-weather-pages:eiderman/blewett_weather.git ~/blewett_weather
+   git clone git@github.com:eiderman/blewett_weather.git ~/blewett_weather
    git -C ~/blewett_weather config user.name "WeatherStation Pi"
    git -C ~/blewett_weather config user.email "weatherstation-bot@users.noreply.github.com"
+   git -C ~/blewett_weather config core.fsync all
    ```
 
 ## 4. Smoke Test & Verify `systemd`
