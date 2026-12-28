@@ -1,99 +1,104 @@
 # WeatherStation
 
-Async Python weather aggregator and data-source clients for mountain weather, snowpack, border-zone alerts, air quality, and night-sky opportunities (configured via location JSON, with Old Blewett Pass, WA as the reference site).
+Configurable async Python weather aggregator and static JSON publisher for mountain weather, snowpack, border-zone alerts, air quality, and night-sky opportunities.
 
 ## Packages
 
-- `weatherstation/` — Unified aggregator (`collect`), synthetic alerts (`alerts`), NWS multi-zone fusion (`nws_fusion`), CWOP helper (`cwop`), versioned Pydantic schema (`schema`), and overlap-safe Git publisher (`publish`).
-- `weatherstation_nws/` — Async typed NOAA/NWS (`api.weather.gov`) client.
-- `open_meteo/` — Async Open-Meteo Forecast (with optional elevation override) and Air Quality client.
-- `snotel/` — Async USDA NRCS AWDB / Report Generator client and local SQLite historical sync/summary helpers.
-- `astronomy/` — NOAA SWPC aurora client, local twilight/moon windows (`astral`), and meteor shower catalog.
-- `weatherstation_units/` — Zero-dependency canonical metric typed units (`°C`, `m`, `mm`, `m/s`, `hPa`).
+- `weatherstation/` — Unified config (`config`), `SourceAdapter` plugins (`sources/`), current-conditions priority resolver (`resolve`), synthetic alerts (`alerts`), thin aggregator (`aggregator`), versioned Pydantic schema (`schema`), overlap-safe Git publisher (`publish`), forecast verification (`verification`), config migrator (`migrate`), and CLI (`cli`).
+- `weatherstation_nws/` — Standalone async typed NOAA/NWS (`api.weather.gov`) client (wrapped by `NWSSourceAdapter` and `CWOPSourceAdapter` in `weatherstation.sources.nws`).
+- `weatherstation_units/` — Standalone zero-dependency canonical metric typed units (`°C`, `m`, `mm`, `m/s`, `hPa`).
 
 ## Installation
 
 Requires **Python 3.10+**.
 
-### Using `deploy/install.sh` (recommended on Linux / Raspberry Pi)
+### Using `deploy/install.sh` (Linux / Raspberry Pi)
 
-Builds `.venv` using your system Python (3.10+, including Raspberry Pi OS Python 3.13) via `uv` or `python3 -m venv`, generates `deploy/.env` for `$USER`, and optionally installs/enables the hourly `systemd` timer:
+Builds `.venv` via `uv` or `python3 -m venv`, generates `deploy/.env`, and optionally installs/enables the hourly `systemd` timer:
 
 ```bash
 git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
 cd ~/weatherstation
-./deploy/install.sh --user-agent "(old-blewett-weatherstation, you@example.com)"
-# Use `--help` to see all options (--systemd system|user|none, --cadence, --bootstrap-snotel, --dev, --dry-run)
+./deploy/install.sh \
+  --config sites/old_blewett_pass.json \
+  --user-agent "(my-weatherstation, you@example.com)"
+# Run `./deploy/install.sh --help` for all options (--systemd system|user|none, --cadence, --bootstrap-snotel, --dry-run)
 ```
 
-### Manual install with `uv`
+### Manual install
 
 ```bash
-git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
-cd ~/weatherstation
 uv venv .venv
 uv pip install --python .venv/bin/python -e ".[dev]"
+# or: python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 ```
 
-### Manual install with `pip` + `venv`
+## Configuration
+
+Every site is configured via a strict JSON file (`WeatherStationConfig`) with optional `WEATHERSTATION_*` nested environment overrides (using `__` as the nesting delimiter).
+
+A minimal worldwide site needs only `site` coordinates and timezone (see [sites/example.json](sites/example.json)):
+
+```json
+{
+  "site": {
+    "name": "Example Mountain Site",
+    "latitude": 45.9237,
+    "longitude": 6.8694,
+    "timezone": "Europe/Paris"
+  }
+}
+```
+
+A full mountain-pass configuration enabling NWS border zones, CWOP, SNOTEL, air quality, aurora, and astronomy is in [sites/old_blewett_pass.json](sites/old_blewett_pass.json). Keep personal contact info out of committed JSON via environment variables:
 
 ```bash
-git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
-cd ~/weatherstation
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
+export WEATHERSTATION_CONFIG_PATH=sites/old_blewett_pass.json
+export WEATHERSTATION_SOURCES__NWS__USER_AGENT="(my-weatherstation, you@example.com)"
 ```
 
-*(Omit `[dev]` if you only need runtime dependencies without `pytest`.)*
+Any nested setting—including alert thresholds (`WEATHERSTATION_ALERTS__AURORA_KP_MIN=4.5`) or publish destinations (`WEATHERSTATION_PUBLISH__OUTPUT_PATH=...`)—can be overridden via `WEATHERSTATION_<SECTION>__<FIELD>`.
 
-## Configuration & Usage
+### Migrating Legacy Configs (`0.1.x` -> `0.2.0`)
 
-1. Copy the example environment file and set your required NWS `User-Agent` contact string:
-
-   ```bash
-   cp deploy/.env.example deploy/.env
-   # Edit deploy/.env: set NWS_USER_AGENT="(your-app-name, you@example.com)" and expand $USER paths
-   ```
-
-2. Collect a deterministic static JSON snapshot locally:
-
-   ```bash
-   set -a && source deploy/.env && set +a
-   .venv/bin/python -m weatherstation.collect \
-     --config sites/old_blewett_pass.json \
-     --out data/weather.json
-   ```
-
-3. Run the overlap-safe publisher (atomic write + optional Git commit/push to a dedicated public GitHub Pages repo):
-
-   ```bash
-   # Dry run (collects live data without writing files or touching Git)
-   .venv/bin/python -m weatherstation.publish --dry-run
-
-   # Write atomically, commit only weather.json, and push
-   .venv/bin/python -m weatherstation.publish --push
-   ```
-
-## Raspberry Pi Deployment
-
-For Raspberry Pi Zero 2 W setup (64-bit OS, lean `DAILY` SNOTEL SQLite history bootstrap, SSH deploy key for a dedicated public GitHub Pages repo, and hourly `systemd` timer or `cron`), see [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md).
-
-## Running Tests
-
-All unit tests run offline against mocked transports and temporary SQLite/Git directories:
+Translate a legacy flat `SiteConfig` JSON and `deploy/.env` into the unified schema:
 
 ```bash
-uv run --offline --isolated --with-editable . --with pytest pytest -v
-# or inside an activated venv:
-pytest -v
+weatherstation migrate-config \
+  --old-config path/to/old_site.json \
+  --old-env path/to/old.env \
+  --out sites/my_site.json \
+  --out-env deploy/.env
 ```
 
-## NWS Client Example
+## CLI Usage
+
+```bash
+# Collect a single deterministic static JSON snapshot
+weatherstation collect --config sites/old_blewett_pass.json --out data/weather.json
+
+# Overlap-safe publish (atomic write + optional Git commit/push)
+weatherstation publish --config sites/old_blewett_pass.json --dry-run
+weatherstation publish --config sites/old_blewett_pass.json --push
+
+# Backfill or incrementally update a local SNOTEL SQLite DB
+weatherstation snotel-sync --config sites/old_blewett_pass.json --mode replace --clean-outliers
+
+# Score archived forecast accuracy (bias & MAE)
+weatherstation verify --db ~/weatherstation-data/forecast_verification.sqlite --days 90
+
+# Export JSON Schema
+weatherstation schema --out schema/weather_snapshot.schema.json
+```
+
+*(You can also invoke via `python -m weatherstation <command>`.)*
+
+## Standalone NWS Client Example
+
+`weatherstation_nws` stays standalone and depends only on `httpx`, `pydantic`, `cachetools`, and `weatherstation_units`:
 
 ```python
 import asyncio
-
 from weatherstation_nws import NWSClient
 
 
@@ -103,16 +108,23 @@ async def main() -> None:
         forecast = await point.fetch_forecast(client)
         print(forecast.periods[0].name)
 
-        alerts = await client.get_active_alerts(zone="WAZ523")
+        alerts = await client.get_active_alerts(zone="WAZ522")
         print(len(alerts))
 
 
 asyncio.run(main())
 ```
 
-## Examples & Verification
+## Running Tests
 
-- Standalone API scripts live in `examples/` (`fetch_open_meteo.py`, `fetch_cwop.py`, `fetch_aurora_astro.py`, `fetch_zone_forecast.py`, `fetch_point_forecast.py`, `populate_snotel_history.py`, `query_snotel_sql.py`).
-- End-to-end verification checks live in [VERIFICATION.md](VERIFICATION.md).
-- Pi-local forecast verification SQLite schema and analysis guide live in [deploy/VERIFICATION_LOG.md](deploy/VERIFICATION_LOG.md).
-- NWS API docs: https://www.weather.gov/documentation/services-web-api
+All unit tests run offline against mocked transports and temporary SQLite/Git directories:
+
+```bash
+uv run --offline --isolated --with-editable . --with pytest pytest -v
+```
+
+## Deployment & Verification Docs
+
+- Raspberry Pi Zero 2 W deployment guide: [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md)
+- Live-API verification checklist: [VERIFICATION.md](VERIFICATION.md)
+- Forecast verification SQLite schema: [deploy/VERIFICATION_LOG.md](deploy/VERIFICATION_LOG.md)

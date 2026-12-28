@@ -44,12 +44,13 @@ def test_install_dry_run_system_mode_uses_current_user_and_no_hardcoded_python(t
 
     assert f"User={user}" in out
     assert f"EnvironmentFile={env_file}" in out
-    assert f"ExecStart={venv_dir}/bin/python -m weatherstation.publish --push" in out
-    assert 'NWS_USER_AGENT="(test-app, test@example.com)"' in out
+    assert f"ExecStart={venv_dir}/bin/weatherstation publish --push" in out
+    assert 'WEATHERSTATION_SOURCES__NWS__USER_AGENT="(test-app, test@example.com)"' in out
     assert "OnCalendar=hourly" in out
     assert "--python 3.12" not in out
     assert "PrivateTmp=" not in out
     assert "IOSchedulingClass=" not in out
+    assert "352:WA:SNTL" not in out
     assert "--allow-existing" in out or "-m venv" in out
     assert not env_file.exists()
 
@@ -102,13 +103,17 @@ def test_install_rejects_invalid_options() -> None:
 def test_env_example_sources_cleanly_in_bash() -> None:
     env_example = REPO_ROOT / "deploy" / ".env.example"
     proc = subprocess.run(
-        ["bash", "-c", f'set -euo pipefail; set -a; source "{env_example}"; printf "%s" "$NWS_USER_AGENT"'],
+        [
+            "bash",
+            "-c",
+            f'set -euo pipefail; set -a; source "{env_example}"; printf "%s" "$WEATHERSTATION_SOURCES__NWS__USER_AGENT"',
+        ],
         capture_output=True,
         text=True,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == "(old-blewett-weatherstation, you@example.com)"
+    assert proc.stdout == "(weatherstation, you@example.com)"
 
 
 def test_deploy_and_readme_have_no_hardcoded_pi_or_python_312() -> None:

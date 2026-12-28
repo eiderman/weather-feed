@@ -1,43 +1,22 @@
-"""Pi-local SQLite archive and accuracy scoring for issued forecasts vs. ground-truth observations."""
+"""SQLite append-only verification archive and snapshot record extraction."""
 
 from __future__ import annotations
 
-import argparse
-import json
 import logging
 import re
 import sqlite3
-from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
-from datetime import date, datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from weatherstation_units import CANONICAL_METRIC_UNITS, Length, Speed, Temperature
 
-from .formatting import round_opt, to_utc_iso
-from .schema import NWSZoneForecast, WeatherSnapshot
+from ..formatting import parse_utc, round_opt, to_utc_iso, utc_now
+from ..schema import NWSZoneForecast, WeatherSnapshot
 
 logger = logging.getLogger(__name__)
-
-LEAD_BUCKET_ORDER: tuple[str, ...] = ("0-24h", "24-48h", "48-72h", "72h+")
-
-DAILY_METRICS: frozenset[str] = frozenset(
-    {
-        "temperature_max",
-        "temperature_min",
-        "precipitation_daily",
-        "snowfall_daily",
-        "wind_speed_max",
-    }
-)
-
-# Ground-truth sensor preference when multiple sensors observe the same metric at the same time.
-_OBS_SOURCE_PRIORITY: dict[str, int] = {
-    "cwop": 0,
-    "snotel": 1,
-}
 
 _WEEKDAY_MAP: dict[str, int] = {
     "monday": 0,
@@ -49,7 +28,6 @@ _WEEKDAY_MAP: dict[str, int] = {
     "sunday": 6,
 }
 
-# NWS zone prose patterns for numeric verification extraction (Fahrenheit / inches / mph).
 _NWS_TEMP_RANGE_RE = re.compile(
     r"\b(highs?|lows?)\s+(?:from\s+|between\s+)?(-?\d{1,3})\s*(?:to|and|-)\s*(-?\d{1,3})\b",
     flags=re.IGNORECASE,
@@ -109,45 +87,8 @@ class VerificationCounts:
     observations_inserted: int
 
 
-@dataclass(frozen=True, slots=True)
-class VerificationScore:
-    """Aggregate forecast accuracy statistics for a (metric, source, lead_bucket) slice."""
-
-    metric: str
-    source: str
-    lead_bucket: str
-    unit: str
-    sample_count: int
-    bias: float
-    mae: float
-
-
-def _parse_iso_utc(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        normalized = value[:-1] + "+00:00" if value.endswith("Z") else value
-        dt = datetime.fromisoformat(normalized)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
-    except ValueError:
-        return None
-
-
 def _date_anchor_utc(day: date) -> str:
     return f"{day.isoformat()}T00:00:00Z"
-
-
-def lead_bucket_for_hours(lead_hours: float) -> str:
-    """Classify forecast lead time (hours) into standard verification buckets."""
-    if lead_hours <= 24.0:
-        return "0-24h"
-    if lead_hours <= 48.0:
-        return "24-48h"
-    if lead_hours <= 72.0:
-        return "48-72h"
-    return "72h+"
 
 
 def _extract_nws_temp_c(text: str | None, *, is_night: bool) -> float | None:
@@ -159,13 +100,11 @@ def _extract_nws_temp_c(text: str | None, *, is_night: bool) -> float | None:
         if match.group(1).lower().startswith(target_prefix):
             low_f = float(match.group(2))
             high_f = float(match.group(3))
-            mid_f = (low_f + high_f) / 2.0
-            return round_opt(Temperature.from_f(mid_f).c, 1)
+            return round_opt(Temperature.from_f((low_f + high_f) / 2.0).c, 1)
 
     for match in _NWS_TEMP_SINGLE_RE.finditer(text):
         if match.group(1).lower().startswith(target_prefix):
-            val_f = float(match.group(2))
-            return round_opt(Temperature.from_f(val_f).c, 1)
+            return round_opt(Temperature.from_f(float(match.group(2))).c, 1)
 
     for match in _NWS_TEMP_DECADE_RE.finditer(text):
         if match.group(1).lower().startswith(target_prefix):
@@ -188,9 +127,7 @@ def _extract_nws_wind_max_mps(text: str | None) -> float | None:
         candidate = max(first, second)
         if max_mph is None or candidate > max_mph:
             max_mph = candidate
-    if max_mph is None:
-        return None
-    return round_opt(Speed.from_mph(max_mph).mps, 1)
+    return round_opt(Speed.from_mph(max_mph).mps, 1) if max_mph is not None else None
 
 
 def _extract_nws_snow_accum_mm(mentions: Sequence[str]) -> float | None:
@@ -205,8 +142,7 @@ def _extract_nws_snow_accum_mm(mentions: Sequence[str]) -> float | None:
             return round_opt(Length.from_in((low_in + high_in) / 2.0).mm, 1)
         single_match = _NWS_SNOW_INCH_SINGLE_RE.search(clause)
         if single_match:
-            val_in = float(single_match.group(1))
-            return round_opt(Length.from_in(val_in).mm, 1)
+            return round_opt(Length.from_in(float(single_match.group(1))).mm, 1)
         if "less than half an inch" in lower:
             return round_opt(Length.from_in(0.25).mm, 1)
         if "around an inch" in lower or "about an inch" in lower or "up to an inch" in lower:
@@ -223,7 +159,6 @@ def _resolve_nws_period_date(
     cursor_date: date,
     period_index: int,
 ) -> tuple[date, bool]:
-    """Resolve an NWS zone period name into `(local_date, is_night)`."""
     raw = (period_name or "").strip().lower()
     is_night = any(tok in raw for tok in ("night", "overnight", "evening"))
 
@@ -235,13 +170,9 @@ def _resolve_nws_period_date(
     for day_name, weekday in _WEEKDAY_MAP.items():
         if raw.startswith(day_name):
             delta = (weekday - cursor_date.weekday()) % 7
-            # If the same weekday repeats after a night period (e.g. a week later), advance 7 days.
-            resolved = cursor_date + timedelta(days=delta)
-            return resolved, is_night
+            return cursor_date + timedelta(days=delta), is_night
 
-    # Fallback: advance roughly 12 hours per period from issued_local_date.
-    fallback_date = issued_local_date + timedelta(days=period_index // 2)
-    return fallback_date, is_night
+    return issued_local_date + timedelta(days=period_index // 2), is_night
 
 
 def _extract_nws_zone_forecasts(
@@ -252,7 +183,7 @@ def _extract_nws_zone_forecasts(
     site_tz: ZoneInfo,
 ) -> list[ForecastRecord]:
     issued_iso = to_utc_iso(zone_forecast.updated_at_utc) or fallback_issued_at_utc
-    issued_dt = _parse_iso_utc(issued_iso)
+    issued_dt = parse_utc(issued_iso)
     if issued_dt is None:
         return []
     issued_local_date = issued_dt.astimezone(site_tz).date()
@@ -267,15 +198,10 @@ def _extract_nws_zone_forecasts(
             cursor_date=cursor_date,
             period_index=idx,
         )
-        # Advance cursor so subsequent same-weekday names move forward.
         cursor_date = period_date + timedelta(days=1) if is_night else period_date
 
         day_lead_hours = float(max(0, (period_date - issued_local_date).days) * 24)
-        period_valid_utc = (
-            f"{period_date.isoformat()}T12:00:00Z"
-            if is_night
-            else _date_anchor_utc(period_date)
-        )
+        period_valid_utc = f"{period_date.isoformat()}T12:00:00Z" if is_night else _date_anchor_utc(period_date)
         period_lead_hours = day_lead_hours + (12.0 if is_night else 0.0)
 
         if period.snow_level_min_m is not None:
@@ -339,7 +265,7 @@ def _extract_nws_zone_forecasts(
 def extract_forecast_records(snapshot: WeatherSnapshot) -> list[ForecastRecord]:
     """Extract canonical metric forecast records from Open-Meteo and NWS zones in a snapshot."""
     issued_iso = to_utc_iso(snapshot.meta.generated_at_utc)
-    issued_dt = _parse_iso_utc(issued_iso)
+    issued_dt = parse_utc(issued_iso)
     if issued_iso is None or issued_dt is None:
         return []
 
@@ -347,10 +273,9 @@ def extract_forecast_records(snapshot: WeatherSnapshot) -> list[ForecastRecord]:
     issued_local_date = issued_dt.astimezone(site_tz).date()
     records: list[ForecastRecord] = []
 
-    # 1. Open-Meteo hourly forecasts
     for item in snapshot.forecast.open_meteo_hourly:
         valid_iso = to_utc_iso(item.time_utc)
-        valid_dt = _parse_iso_utc(valid_iso)
+        valid_dt = parse_utc(valid_iso)
         if valid_iso is None or valid_dt is None:
             continue
         lead_hours = round((valid_dt - issued_dt).total_seconds() / 3600.0, 2)
@@ -380,7 +305,6 @@ def extract_forecast_records(snapshot: WeatherSnapshot) -> list[ForecastRecord]:
                     )
                 )
 
-    # 2. Open-Meteo daily forecasts
     for item in snapshot.forecast.open_meteo_daily:
         try:
             day = date.fromisoformat(item.date)
@@ -413,7 +337,6 @@ def extract_forecast_records(snapshot: WeatherSnapshot) -> list[ForecastRecord]:
                     )
                 )
 
-    # 3. NWS zone forecasts (e.g. nws:WAZ522, nws:WAZ048)
     for zone_id, zone_forecast in sorted(snapshot.forecast.nws_zones.items()):
         records.extend(
             _extract_nws_zone_forecasts(
@@ -428,8 +351,8 @@ def extract_forecast_records(snapshot: WeatherSnapshot) -> list[ForecastRecord]:
 
 
 def extract_observation_records(snapshot: WeatherSnapshot) -> list[ObservationRecord]:
-    """Extract ground-truth CWOP and SNOTEL observations from a snapshot (never modeled Open-Meteo)."""
-    generated_dt = _parse_iso_utc(snapshot.meta.generated_at_utc)
+    """Extract ground-truth CWOP and SNOTEL observations from a snapshot (never Open-Meteo)."""
+    generated_dt = parse_utc(snapshot.meta.generated_at_utc)
     site_tz = ZoneInfo(snapshot.location.timezone)
     yesterday_anchor = (
         _date_anchor_utc(generated_dt.astimezone(site_tz).date() - timedelta(days=1))
@@ -440,7 +363,6 @@ def extract_observation_records(snapshot: WeatherSnapshot) -> list[ObservationRe
     records: list[ObservationRecord] = []
     cur = snapshot.current
 
-    # 1. Local CWOP ground truth
     if cur.temperature.source == "cwop" and cur.temperature.value is not None:
         obs_iso = to_utc_iso(cur.temperature.observed_at_utc)
         if obs_iso is not None:
@@ -491,7 +413,6 @@ def extract_observation_records(snapshot: WeatherSnapshot) -> list[ObservationRe
                     )
                 )
 
-    # 2. SNOTEL ground truth (snowpack section is primary; current.* fills in if snowpack absent)
     snotel = snapshot.snowpack.snotel_current if snapshot.snowpack is not None else None
     if snotel is not None:
         obs_iso = to_utc_iso(snotel.observed_at_utc)
@@ -579,7 +500,11 @@ def extract_observation_records(snapshot: WeatherSnapshot) -> list[ObservationRe
                         unit=CANONICAL_METRIC_UNITS["temperature"],
                     )
                 )
-        if yesterday_anchor is not None and cur.precip_yesterday.source == "snotel" and cur.precip_yesterday.value is not None:
+        if (
+            yesterday_anchor is not None
+            and cur.precip_yesterday.source == "snotel"
+            and cur.precip_yesterday.value is not None
+        ):
             records.append(
                 ObservationRecord(
                     observed_at_utc=yesterday_anchor,
@@ -633,10 +558,9 @@ class VerificationLogStore:
             )
 
     def record_forecasts(self, records: Sequence[ForecastRecord]) -> int:
-        if not records:
-            self.init_schema()
-            return 0
         self.init_schema()
+        if not records:
+            return 0
         with self._connect() as conn:
             before = conn.total_changes
             conn.executemany(
@@ -646,25 +570,16 @@ class VerificationLogStore:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
-                    (
-                        rec.issued_at_utc,
-                        rec.valid_time_utc,
-                        rec.lead_hours,
-                        rec.source,
-                        rec.metric,
-                        rec.value,
-                        rec.unit,
-                    )
-                    for rec in records
+                    (r.issued_at_utc, r.valid_time_utc, r.lead_hours, r.source, r.metric, r.value, r.unit)
+                    for r in records
                 ],
             )
             return conn.total_changes - before
 
     def record_observations(self, records: Sequence[ObservationRecord]) -> int:
-        if not records:
-            self.init_schema()
-            return 0
         self.init_schema()
+        if not records:
+            return 0
         with self._connect() as conn:
             before = conn.total_changes
             conn.executemany(
@@ -673,16 +588,7 @@ class VerificationLogStore:
                     observed_at_utc, source, metric, value, unit
                 ) VALUES (?, ?, ?, ?, ?)
                 """,
-                [
-                    (
-                        rec.observed_at_utc,
-                        rec.source,
-                        rec.metric,
-                        rec.value,
-                        rec.unit,
-                    )
-                    for rec in records
-                ],
+                [(r.observed_at_utc, r.source, r.metric, r.value, r.unit) for r in records],
             )
             return conn.total_changes - before
 
@@ -701,16 +607,8 @@ class VerificationLogStore:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
-                        (
-                            rec.issued_at_utc,
-                            rec.valid_time_utc,
-                            rec.lead_hours,
-                            rec.source,
-                            rec.metric,
-                            rec.value,
-                            rec.unit,
-                        )
-                        for rec in forecasts
+                        (r.issued_at_utc, r.valid_time_utc, r.lead_hours, r.source, r.metric, r.value, r.unit)
+                        for r in forecasts
                     ],
                 )
             forecasts_inserted = conn.total_changes - before_f
@@ -723,16 +621,7 @@ class VerificationLogStore:
                         observed_at_utc, source, metric, value, unit
                     ) VALUES (?, ?, ?, ?, ?)
                     """,
-                    [
-                        (
-                            rec.observed_at_utc,
-                            rec.source,
-                            rec.metric,
-                            rec.value,
-                            rec.unit,
-                        )
-                        for rec in observations
-                    ],
+                    [(r.observed_at_utc, r.source, r.metric, r.value, r.unit) for r in observations],
                 )
             observations_inserted = conn.total_changes - before_o
 
@@ -741,7 +630,7 @@ class VerificationLogStore:
             observations_inserted=observations_inserted,
         )
 
-    def compute_scores(
+    def fetch_rows(
         self,
         *,
         days: int | None = 90,
@@ -750,16 +639,12 @@ class VerificationLogStore:
         source: str | None = None,
         obs_source: str | None = None,
         match_tolerance_minutes: int = 30,
-    ) -> list[VerificationScore]:
-        """Join forecasts against ground-truth observations by valid_time_utc and score bias & MAE."""
+    ) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+        """Read raw forecast and observation rows matching optional filters."""
         if not self.db_path.exists():
-            return []
+            return [], []
 
-        now_utc = (
-            datetime.now(timezone.utc)
-            if now is None
-            else (now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now.astimezone(timezone.utc))
-        )
+        now_utc = utc_now(now)
         cutoff_iso = to_utc_iso(now_utc - timedelta(days=days)) if days is not None and days > 0 else None
 
         with self._connect() as conn:
@@ -774,7 +659,6 @@ class VerificationLogStore:
             if source is not None:
                 f_clauses.append("source = ?")
                 f_params.append(source)
-
             f_where = f"WHERE {' AND '.join(f_clauses)}" if f_clauses else ""
             forecast_rows = conn.execute(
                 f"""
@@ -788,7 +672,6 @@ class VerificationLogStore:
             o_clauses: list[str] = []
             o_params: list[object] = []
             if cutoff_iso is not None:
-                # Pad observation cutoff by match tolerance so boundary forecasts still find matches.
                 obs_cutoff = to_utc_iso(
                     now_utc - timedelta(days=days, minutes=max(0, match_tolerance_minutes))
                 )
@@ -801,7 +684,6 @@ class VerificationLogStore:
             if obs_source is not None:
                 o_clauses.append("source = ?")
                 o_params.append(obs_source)
-
             o_where = f"WHERE {' AND '.join(o_clauses)}" if o_clauses else ""
             obs_rows = conn.execute(
                 f"""
@@ -812,206 +694,32 @@ class VerificationLogStore:
                 o_params,
             ).fetchall()
 
-        # Deduplicate append-only observations by (observed_at_utc, source, metric) at read time.
-        dedup_obs: dict[tuple[str, str, str], float] = {}
-        for obs_iso, o_src, o_metric, o_val, _o_unit in obs_rows:
-            dedup_obs[(obs_iso, o_src, o_metric)] = float(o_val)
+        return forecast_rows, obs_rows
 
-        # Index deduplicated observations by metric for fast exact and tolerance-based lookup.
-        obs_exact: dict[tuple[str, str], list[tuple[str, float]]] = defaultdict(list)
-        obs_by_metric: dict[str, list[tuple[datetime, str, float]]] = defaultdict(list)
-        for (obs_iso, o_src, o_metric), o_val in dedup_obs.items():
-            obs_exact[(o_metric, obs_iso)].append((o_src, o_val))
-            obs_dt = _parse_iso_utc(obs_iso)
-            if obs_dt is not None:
-                obs_by_metric[o_metric].append((obs_dt, o_src, o_val))
+    def compute_scores(
+        self,
+        *,
+        days: int | None = 90,
+        now: datetime | None = None,
+        metric: str | None = None,
+        source: str | None = None,
+        obs_source: str | None = None,
+        match_tolerance_minutes: int = 30,
+    ):
+        """Join forecasts against observations and return bias & MAE scores."""
+        from .scoring import compute_scores
 
-        # Deduplicate append-only forecasts by (issued_at_utc, valid_time_utc, source, metric).
-        dedup_forecasts: dict[tuple[str, str, str, str], tuple[float, float, str]] = {}
-        for issued_iso, valid_iso, lead_hours, f_source, f_metric, f_val, f_unit in forecast_rows:
-            dedup_forecasts[(issued_iso, valid_iso, f_source, f_metric)] = (
-                float(lead_hours),
-                float(f_val),
-                f_unit,
-            )
-
-        tolerance_seconds = max(0, match_tolerance_minutes) * 60
-
-        def _find_observation(f_metric: str, valid_iso: str) -> float | None:
-            exact_candidates = obs_exact.get((f_metric, valid_iso))
-            if exact_candidates:
-                exact_candidates_sorted = sorted(
-                    exact_candidates,
-                    key=lambda item: (_OBS_SOURCE_PRIORITY.get(item[0], 99), item[0]),
-                )
-                return exact_candidates_sorted[0][1]
-
-            if f_metric in DAILY_METRICS or tolerance_seconds <= 0:
-                return None
-
-            valid_dt = _parse_iso_utc(valid_iso)
-            if valid_dt is None:
-                return None
-
-            best_key: tuple[float, int, str] | None = None
-            best_val: float | None = None
-            for obs_dt, o_src, o_val in obs_by_metric.get(f_metric, ()):
-                delta = abs((obs_dt - valid_dt).total_seconds())
-                if delta <= tolerance_seconds:
-                    candidate_key = (delta, _OBS_SOURCE_PRIORITY.get(o_src, 99), o_src)
-                    if best_key is None or candidate_key < best_key:
-                        best_key = candidate_key
-                        best_val = o_val
-            return best_val
-
-        # Group paired errors by (metric, source, lead_bucket).
-        errors_by_key: dict[tuple[str, str, str], list[float]] = defaultdict(list)
-        units_by_key: dict[tuple[str, str, str], str] = {}
-
-        for (_issued, valid_iso, f_source, f_metric), (lead_hours, f_val, f_unit) in dedup_forecasts.items():
-            obs_val = _find_observation(f_metric, valid_iso)
-            if obs_val is None:
-                continue
-            bucket = lead_bucket_for_hours(lead_hours)
-            key = (f_metric, f_source, bucket)
-            errors_by_key[key].append(f_val - obs_val)
-            units_by_key[key] = f_unit
-
-        bucket_rank = {name: idx for idx, name in enumerate(LEAD_BUCKET_ORDER)}
-        scores: list[VerificationScore] = []
-        for (s_metric, s_source, s_bucket), errs in sorted(
-            errors_by_key.items(),
-            key=lambda item: (item[0][0], item[0][1], bucket_rank.get(item[0][2], 99)),
-        ):
-            n = len(errs)
-            bias = sum(errs) / n
-            mae = sum(abs(e) for e in errs) / n
-            scores.append(
-                VerificationScore(
-                    metric=s_metric,
-                    source=s_source,
-                    lead_bucket=s_bucket,
-                    unit=units_by_key[(s_metric, s_source, s_bucket)],
-                    sample_count=n,
-                    bias=round(bias, 3),
-                    mae=round(mae, 3),
-                )
-            )
-        return scores
+        return compute_scores(
+            self,
+            days=days,
+            now=now,
+            metric=metric,
+            source=source,
+            obs_source=obs_source,
+            match_tolerance_minutes=match_tolerance_minutes,
+        )
 
 
 def log_snapshot_to_db(db_path: str | Path, snapshot: WeatherSnapshot) -> VerificationCounts:
     """Convenience helper to log a WeatherSnapshot into the SQLite verification archive."""
     return VerificationLogStore(db_path).log_snapshot(snapshot)
-
-
-def format_score_report(
-    scores: Sequence[VerificationScore],
-    *,
-    days: int | None = None,
-) -> str:
-    """Format verification scores as a concise, human-readable ASCII table."""
-    window_label = f"last {days} days" if days is not None and days > 0 else "all time"
-    if not scores:
-        return f"No paired forecast/observation records found ({window_label})."
-
-    headers = ("Metric", "Source", "Lead", "Unit", "N", "Bias", "MAE")
-    rows = [
-        (
-            s.metric,
-            s.source,
-            s.lead_bucket,
-            s.unit,
-            str(s.sample_count),
-            f"{s.bias:+.3f}",
-            f"{s.mae:.3f}",
-        )
-        for s in scores
-    ]
-    widths = [
-        max(len(headers[i]), *(len(row[i]) for row in rows))
-        for i in range(len(headers))
-    ]
-    right_align = {4, 5, 6}
-
-    def _fmt_row(cols: tuple[str, ...]) -> str:
-        parts = [
-            cols[i].rjust(widths[i]) if i in right_align else cols[i].ljust(widths[i])
-            for i in range(len(cols))
-        ]
-        return "  ".join(parts)
-
-    lines = [
-        f"Forecast Verification Report ({window_label})",
-        _fmt_row(headers),
-        "  ".join("-" * w for w in widths),
-        *(_fmt_row(row) for row in rows),
-    ]
-    return "\n".join(lines)
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Score archived forecasts against ground-truth observations (bias, MAE, N)."
-    )
-    parser.add_argument(
-        "--db",
-        type=Path,
-        required=True,
-        help="Path to the Pi-local forecast verification SQLite database",
-    )
-    parser.add_argument(
-        "--days",
-        type=int,
-        default=90,
-        help="Lookback window in days based on valid_time_utc (default: 90; 0 for all time)",
-    )
-    parser.add_argument(
-        "--metric",
-        default=None,
-        help="Optional metric filter (e.g., temperature, temperature_max, snow_depth, wind_speed)",
-    )
-    parser.add_argument(
-        "--source",
-        default=None,
-        help="Optional forecast source filter (e.g., open_meteo, nws:WAZ522, nws:WAZ048)",
-    )
-    parser.add_argument(
-        "--obs-source",
-        default=None,
-        help="Optional ground-truth observation source filter (cwop or snotel)",
-    )
-    parser.add_argument(
-        "--tolerance-minutes",
-        type=int,
-        default=30,
-        help="Max timestamp delta in minutes when matching sub-daily observations (default: 30)",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit report as JSON instead of an ASCII table",
-    )
-    return parser.parse_args(argv)
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    store = VerificationLogStore(args.db)
-    days = args.days if args.days and args.days > 0 else None
-    scores = store.compute_scores(
-        days=days,
-        metric=args.metric,
-        source=args.source,
-        obs_source=args.obs_source,
-        match_tolerance_minutes=args.tolerance_minutes,
-    )
-    if args.json:
-        print(json.dumps([asdict(s) for s in scores], indent=2, ensure_ascii=False))
-    else:
-        print(format_score_report(scores, days=days))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

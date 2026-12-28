@@ -7,7 +7,7 @@ import asyncio
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from open_meteo import OpenMeteoClient
+from weatherstation.sources.open_meteo import OpenMeteoClient
 from weatherstation_units import Length, Speed, Temperature
 
 LATITUDE = 47.3482

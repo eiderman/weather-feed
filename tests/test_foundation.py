@@ -8,63 +8,174 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
+from pydantic import ValidationError
+
 from weatherstation import (
     SiteConfig,
     SourceStatus,
-    load_site_config,
+    WeatherStationConfig,
+    load_config,
     round_opt,
     to_deterministic_json,
     to_utc_iso,
 )
+from weatherstation.migrate import parse_dotenv_file, translate_legacy_config
 from weatherstation_nws import NWSAPIError, NWSClient
 
 
-def test_site_config_defaults() -> None:
-    cfg = SiteConfig()
-    assert cfg.site_name == "Old Blewett Pass"
-    assert cfg.latitude == 47.3482
-    assert cfg.longitude == -120.6734
-    assert cfg.elevation_m == 1308
-    assert cfg.elevation.m == 1308.0
-    assert cfg.timezone == "America/Los_Angeles"
-    assert cfg.nws_alert_zones == ("WAZ522", "WAZ048")
-    assert cfg.nws_snow_zones == ("WAZ522", "WAZ048")
-    assert cfg.snow_level_threshold_m == 1524
-    assert cfg.snow_level_threshold.m == 1524.0
-    assert cfg.snotel_triplet == "352:WA:SNTL"
-    assert cfg.cwop_station_id == "GW3895"
-    assert cfg.madis_station_id == "G3895"
-    assert cfg.cadence_minutes == 60
+def test_config_requires_explicit_site_and_rejects_typos() -> None:
+    # No hardcoded Old Blewett Pass defaults in library code
+    with pytest.raises(ValidationError):
+        WeatherStationConfig()  # type: ignore[call-arg]
+
+    # Minimal worldwide Open-Meteo-only config
+    cfg = WeatherStationConfig(
+        site=SiteConfig(name="Chamonix", latitude=45.9237, longitude=6.8694, timezone="Europe/Paris")
+    )
+    assert cfg.site.name == "Chamonix"
+    assert cfg.site.elevation is None
+    assert cfg.sources.open_meteo.enabled is True
+    assert cfg.sources.nws.enabled is False
+    assert cfg.sources.cwop.enabled is False
+    assert cfg.sources.snotel.enabled is False
+    assert cfg.publish.cadence_minutes == 60
+
+    # Strict extra="forbid" catches config typos
+    with pytest.raises(ValidationError):
+        WeatherStationConfig.model_validate(
+            {
+                "site": {
+                    "name": "Typo Pass",
+                    "latitude": 47.0,
+                    "longitude": -120.0,
+                    "timezone": "UTC",
+                    "elevaton_m": 1200,
+                }
+            }
+        )
 
 
-def test_site_config_file_and_env_precedence(tmp_path: Path) -> None:
+def test_config_file_and_nested_env_precedence(tmp_path: Path) -> None:
     config_file = tmp_path / "site.json"
     config_file.write_text(
         json.dumps(
             {
-                "site_name": "Custom Pass",
-                "elevation_m": 1350,
-                "nws_alert_zones": ["waz522", "waz048"],
-                "cadence_minutes": 30,
+                "site": {
+                    "name": "Custom Pass",
+                    "latitude": 47.35,
+                    "longitude": -120.68,
+                    "elevation_m": 1350,
+                    "timezone": "America/Los_Angeles",
+                },
+                "sources": {
+                    "nws": {
+                        "alert_zones": ["waz522", "waz048"],
+                    }
+                },
+                "publish": {
+                    "cadence_minutes": 30,
+                },
             }
         ),
         encoding="utf-8",
     )
 
-    cfg = load_site_config(
+    cfg = load_config(
         config_path=config_file,
         env={
-            "WEATHERSTATION_ELEVATION_M": "1400",
-            "WEATHERSTATION_NWS_SNOW_ZONES": "WAZ522",
-            "WEATHERSTATION_CADENCE_MINUTES": "15",
+            "WEATHERSTATION_SITE__ELEVATION_M": "1400",
+            "WEATHERSTATION_SOURCES__NWS__USER_AGENT": "(custom-app, me@example.com)",
+            "WEATHERSTATION_SOURCES__NWS__SNOW_ZONES": "WAZ522",
+            "WEATHERSTATION_ALERTS__AURORA_KP_MIN": "4.2",
+            "WEATHERSTATION_PUBLISH__CADENCE_MINUTES": "15",
+            "WEATHERSTATION_PUBLISH__GIT__PUSH": "true",
         },
     )
-    assert cfg.site_name == "Custom Pass"
-    assert cfg.elevation_m == 1400
-    assert cfg.elevation.m == 1400.0
-    assert cfg.nws_alert_zones == ("WAZ522", "WAZ048")
-    assert cfg.nws_snow_zones == ("WAZ522",)
-    assert cfg.cadence_minutes == 15
+    assert cfg.site.name == "Custom Pass"
+    assert cfg.site.elevation_m == 1400
+    assert cfg.site.elevation is not None and cfg.site.elevation.m == 1400.0
+    assert cfg.sources.nws.user_agent == "(custom-app, me@example.com)"
+    assert cfg.sources.nws.alert_zones == ("WAZ522", "WAZ048")
+    assert cfg.sources.nws.snow_zones == ("WAZ522",)
+    assert cfg.alerts.aurora_kp_min == 4.2
+    assert cfg.publish.cadence_minutes == 15
+    assert cfg.publish.git.push is True
+
+
+def test_legacy_config_and_env_migration(tmp_path: Path) -> None:
+    legacy_site = {
+        "site_name": "Old Blewett Pass",
+        "latitude": 47.3482,
+        "longitude": -120.6734,
+        "elevation_m": 1308,
+        "timezone": "America/Los_Angeles",
+        "nws_alert_zones": ["WAZ522", "WAZ048"],
+        "nws_snow_zones": ["WAZ522", "WAZ048"],
+        "snow_level_threshold_m": 1524,
+        "snotel_triplet": "352:WA:SNTL",
+        "cwop_station_id": "GW3895",
+        "madis_station_id": "G3895",
+        "enable_air_quality": True,
+        "enable_astronomy": True,
+        "enable_aurora": True,
+        "cadence_minutes": 60,
+    }
+    env_file = tmp_path / "legacy.env"
+    env_file.write_text(
+        "\n".join(
+            [
+                'NWS_USER_AGENT="(old-blewett, me@example.com)"',
+                "SNOTEL_DB_PATH=/data/snotel.sqlite",
+                "SNOTEL_DURATION=daily",
+                "METEOR_CACHE_PATH=/data/meteors.json",
+                "VERIFICATION_DB_PATH=/data/verify.sqlite",
+                "WEATHER_GIT_REPO_DIR=/srv/pages",
+                "WEATHER_OUTPUT_PATH=/srv/pages/weather.json",
+                "WEATHER_SOURCE_TIMEOUT=30",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cfg, rec_env = translate_legacy_config(legacy_site, parse_dotenv_file(env_file))
+    assert cfg.site.name == "Old Blewett Pass"
+    assert cfg.sources.timeout_seconds == 30.0
+    assert cfg.sources.nws.user_agent is None  # kept out of JSON by default
+    assert rec_env == {"WEATHERSTATION_SOURCES__NWS__USER_AGENT": "(old-blewett, me@example.com)"}
+    assert cfg.sources.snotel.triplet == "352:WA:SNTL"
+    assert cfg.sources.snotel.db_path == Path("/data/snotel.sqlite")
+    assert cfg.sources.astronomy.meteor_cache_path == Path("/data/meteors.json")
+    assert cfg.publish.output_path == Path("/srv/pages/weather.json")
+    assert cfg.publish.git.repo_dir == Path("/srv/pages")
+    assert cfg.publish.verification_db_path == Path("/data/verify.sqlite")
+
+    # End-to-end CLI migration produces a loadable config + minimal .env
+    from weatherstation.cli import main as cli_main
+
+    old_cfg_path = tmp_path / "old_site.json"
+    old_cfg_path.write_text(json.dumps(legacy_site), encoding="utf-8")
+    new_cfg_path = tmp_path / "new_site.json"
+    new_env_path = tmp_path / "new.env"
+
+    rc = cli_main(
+        [
+            "migrate-config",
+            "--old-config",
+            str(old_cfg_path),
+            "--old-env",
+            str(env_file),
+            "--out",
+            str(new_cfg_path),
+            "--out-env",
+            str(new_env_path),
+        ]
+    )
+    assert rc == 0
+    reloaded = load_config(new_cfg_path, env=parse_dotenv_file(new_env_path))
+    assert reloaded.site.name == "Old Blewett Pass"
+    assert reloaded.sources.nws.user_agent == "(old-blewett, me@example.com)"
+    assert reloaded.sources.snotel.db_path == Path("/data/snotel.sqlite")
 
 
 def test_to_utc_iso_handles_dst_and_formats() -> None:

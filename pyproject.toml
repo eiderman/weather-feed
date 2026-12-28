@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "weatherstation-nws"
-version = "0.1.0"
-description = "Typed Python client for the NOAA/NWS weather.gov API"
+name = "weatherstation"
+version = "0.2.0"
+description = "Configurable async multi-source weather aggregator and static JSON publisher"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -20,8 +20,11 @@ dev = [
   "pytest>=8.0.0",
 ]
 
+[project.scripts]
+weatherstation = "weatherstation.cli:main"
+
 [tool.setuptools.packages.find]
-include = ["weatherstation_units*", "weatherstation_nws*", "snotel*", "weatherstation*", "open_meteo*", "astronomy*"]
+include = ["weatherstation*", "weatherstation_nws*", "weatherstation_units*"]
 
 [tool.pytest.ini_options]
 addopts = "-q"

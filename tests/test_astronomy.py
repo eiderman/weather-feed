@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from astronomy import (
+from weatherstation.sources.astronomy import (
     METEOR_SHOWER_CATALOG,
     SWPCAPIError,
     SWPCClient,
@@ -25,7 +25,7 @@ from astronomy import (
     parse_solar_wind,
     solar_longitude_to_utc,
 )
-from astronomy.swpc import (
+from weatherstation.sources.astronomy.swpc import (
     ALERTS_PATH,
     KP_1M_PATH,
     KP_3H_PATH,

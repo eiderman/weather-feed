@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .formatting import round_opt, to_utc_iso
+from pydantic import BaseModel, ConfigDict
+
+from .formatting import parse_utc, round_opt, to_utc_iso
 from .schema import (
     AirQualitySection,
     AstronomySection,
@@ -42,9 +44,10 @@ _GEOMAGNETIC_ALERT_KEYWORDS: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class AlertThresholds:
+class AlertThresholds(BaseModel):
     """Centralized thresholds for all synthetic alert rules (canonical metric units)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     # Night-sky alert lookahead (matches 48h hourly Open-Meteo cloud cover window)
     night_alert_max_nights: int = 2
@@ -98,20 +101,7 @@ DEFAULT_ALERT_THRESHOLDS = AlertThresholds()
 
 
 def _parse_utc(raw: str | None) -> datetime | None:
-    if not raw:
-        return None
-    text = raw.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    return parse_utc(raw)
 
 
 def _intervals_overlap(start_a: datetime, end_a: datetime, start_b: datetime, end_b: datetime) -> bool:
@@ -734,6 +724,78 @@ def evaluate_wind_gust_alert(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AlertContext:
+    """Immutable inputs passed to composable synthetic alert rules."""
+
+    current: CurrentConditions
+    forecast: ForecastSection
+    nws_alerts: Sequence[NWSAlertItem]
+    air_quality: AirQualitySection | None
+    aurora: AuroraSection | None
+    astronomy: AstronomySection | None
+    generated_at_utc: str
+    now_utc: datetime
+    thresholds: AlertThresholds
+
+
+AlertRule = Callable[[AlertContext], Sequence[SyntheticAlert]]
+
+
+def _optional_rule(fn: Callable[[AlertContext], SyntheticAlert | None]) -> AlertRule:
+    def _wrapped(ctx: AlertContext) -> Sequence[SyntheticAlert]:
+        alert = fn(ctx)
+        return (alert,) if alert is not None else ()
+
+    return _wrapped
+
+
+DEFAULT_ALERT_RULES: tuple[AlertRule, ...] = (
+    _optional_rule(
+        lambda ctx: evaluate_aurora_alert(
+            aurora=ctx.aurora,
+            astronomy=ctx.astronomy,
+            forecast=ctx.forecast,
+            current=ctx.current,
+            now_utc=ctx.now_utc,
+            thresholds=ctx.thresholds,
+        )
+    ),
+    lambda ctx: evaluate_meteor_shower_alerts(
+        astronomy=ctx.astronomy,
+        forecast=ctx.forecast,
+        current=ctx.current,
+        now_utc=ctx.now_utc,
+        thresholds=ctx.thresholds,
+    ),
+    _optional_rule(
+        lambda ctx: evaluate_heat_solar_alert(
+            current=ctx.current,
+            generated_at_utc=ctx.generated_at_utc,
+            forecast=ctx.forecast,
+            thresholds=ctx.thresholds,
+        )
+    ),
+    _optional_rule(
+        lambda ctx: evaluate_air_quality_alert(
+            air_quality=ctx.air_quality,
+            generated_at_utc=ctx.generated_at_utc,
+            thresholds=ctx.thresholds,
+        )
+    ),
+    _optional_rule(
+        lambda ctx: evaluate_wind_gust_alert(
+            current=ctx.current,
+            forecast=ctx.forecast,
+            nws_alerts=ctx.nws_alerts,
+            now_utc=ctx.now_utc,
+            generated_at_utc=ctx.generated_at_utc,
+            thresholds=ctx.thresholds,
+        )
+    ),
+)
+
+
 def evaluate_synthetic_alerts(
     *,
     current: CurrentConditions,
@@ -745,64 +807,30 @@ def evaluate_synthetic_alerts(
     generated_at_utc: str,
     now_utc: datetime | None = None,
     thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
+    rules: Sequence[AlertRule] = DEFAULT_ALERT_RULES,
 ) -> list[SyntheticAlert]:
-    """Evaluate all synthetic alert rules and return a deterministically sorted list."""
+    """Evaluate composable synthetic alert rules and return a deterministically sorted list."""
     resolved_now = now_utc or _parse_utc(generated_at_utc) or datetime.now(timezone.utc)
     if resolved_now.tzinfo is None:
         resolved_now = resolved_now.replace(tzinfo=timezone.utc)
     else:
         resolved_now = resolved_now.astimezone(timezone.utc)
 
-    results: list[SyntheticAlert] = []
-
-    aurora_alert = evaluate_aurora_alert(
-        aurora=aurora,
-        astronomy=astronomy,
-        forecast=forecast,
-        current=current,
-        now_utc=resolved_now,
-        thresholds=thresholds,
-    )
-    if aurora_alert is not None:
-        results.append(aurora_alert)
-
-    results.extend(
-        evaluate_meteor_shower_alerts(
-            astronomy=astronomy,
-            forecast=forecast,
-            current=current,
-            now_utc=resolved_now,
-            thresholds=thresholds,
-        )
-    )
-
-    heat_alert = evaluate_heat_solar_alert(
-        current=current,
-        generated_at_utc=generated_at_utc,
-        forecast=forecast,
-        thresholds=thresholds,
-    )
-    if heat_alert is not None:
-        results.append(heat_alert)
-
-    aq_alert = evaluate_air_quality_alert(
-        air_quality=air_quality,
-        generated_at_utc=generated_at_utc,
-        thresholds=thresholds,
-    )
-    if aq_alert is not None:
-        results.append(aq_alert)
-
-    wind_alert = evaluate_wind_gust_alert(
+    ctx = AlertContext(
         current=current,
         forecast=forecast,
         nws_alerts=nws_alerts,
-        now_utc=resolved_now,
+        air_quality=air_quality,
+        aurora=aurora,
+        astronomy=astronomy,
         generated_at_utc=generated_at_utc,
+        now_utc=resolved_now,
         thresholds=thresholds,
     )
-    if wind_alert is not None:
-        results.append(wind_alert)
+
+    results: list[SyntheticAlert] = []
+    for rule in rules:
+        results.extend(rule(ctx))
 
     results.sort(key=lambda item: (_SEVERITY_RANK.get(item.severity, 99), item.category, item.id))
     return results
@@ -812,6 +840,7 @@ def evaluate_snapshot_alerts(
     snapshot: WeatherSnapshot,
     *,
     thresholds: AlertThresholds = DEFAULT_ALERT_THRESHOLDS,
+    rules: Sequence[AlertRule] = DEFAULT_ALERT_RULES,
 ) -> list[SyntheticAlert]:
     """Convenience helper to evaluate synthetic alerts directly from a WeatherSnapshot."""
     return evaluate_synthetic_alerts(
@@ -823,4 +852,5 @@ def evaluate_snapshot_alerts(
         astronomy=snapshot.astronomy,
         generated_at_utc=snapshot.meta.generated_at_utc,
         thresholds=thresholds,
+        rules=rules,
     )

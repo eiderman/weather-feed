@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import tempfile
 from datetime import date, datetime, timezone, tzinfo
 from enum import Enum
 from pathlib import Path
@@ -27,6 +29,57 @@ class SourceStatus(BaseModel):
 
 
 SourceStatus.model_rebuild()
+
+
+def utc_now(now: datetime | None = None) -> datetime:
+    """Return `now` normalized to UTC, or current UTC time when omitted."""
+    if now is None:
+        return datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        return now.replace(tzinfo=timezone.utc)
+    return now.astimezone(timezone.utc)
+
+
+def parse_utc(value: str | None) -> datetime | None:
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime; return None if invalid."""
+    if not value:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def atomic_write_text(path: Path, content: str, *, mode: int = 0o644) -> None:
+    """Atomically write UTF-8 text via a temp file in `path.parent`, fsync, and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def to_utc_iso(

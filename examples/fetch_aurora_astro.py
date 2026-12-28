@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from astronomy import fetch_astronomy_snapshot
-from weatherstation.config import SiteConfig
+from weatherstation import load_config
+from weatherstation.sources.astronomy import fetch_astronomy_snapshot
 
 
 def _fmt_local(dt: datetime | None, tz: ZoneInfo) -> str:
@@ -18,24 +19,24 @@ def _fmt_local(dt: datetime | None, tz: ZoneInfo) -> str:
 
 
 async def _run(args: argparse.Namespace) -> None:
-    cfg = SiteConfig()
-    tz = ZoneInfo(cfg.timezone)
-    lat = args.lat if args.lat is not None else cfg.latitude
-    lon = args.lon if args.lon is not None else cfg.longitude
-    elev = args.elevation_m if args.elevation_m is not None else cfg.elevation
+    cfg = load_config(args.config)
+    tz = ZoneInfo(cfg.site.timezone)
+    lat = args.lat if args.lat is not None else cfg.site.latitude
+    lon = args.lon if args.lon is not None else cfg.site.longitude
+    elev = args.elevation_m if args.elevation_m is not None else (cfg.site.elevation or 0.0)
 
     snapshot = await fetch_astronomy_snapshot(
         lat,
         lon,
         elevation=elev,
-        tz_name=cfg.timezone,
+        tz_name=cfg.site.timezone,
         include_ovation=not args.no_ovation,
         include_solar_wind=not args.no_solar_wind,
         meteor_cache_path=args.meteor_cache,
     )
 
     sm = snapshot.sun_moon
-    print(f"=== {cfg.site_name} Night Sky ({sm.local_date.isoformat()}) ===")
+    print(f"=== {cfg.site.name} Night Sky ({sm.local_date.isoformat()}) ===")
     print(f"Sunrise / Sunset: {_fmt_local(sm.sunrise, tz)} / {_fmt_local(sm.sunset, tz)}")
     if sm.darkness_window is not None:
         dw = sm.darkness_window
@@ -98,7 +99,13 @@ async def _run(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Fetch Old Blewett Pass aurora & astronomy summary.")
+    parser = argparse.ArgumentParser(description="Fetch aurora & astronomy summary for a configured site.")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=Path("sites/old_blewett_pass.json"),
+        help="Path to WeatherStationConfig JSON (default: sites/old_blewett_pass.json)",
+    )
     parser.add_argument("--lat", type=float, default=None, help="Latitude override")
     parser.add_argument("--lon", type=float, default=None, help="Longitude override")
     parser.add_argument("--elevation-m", type=float, default=None, help="Elevation in meters")

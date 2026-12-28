@@ -1,0 +1,145 @@
+"""Source adapters wrapping standalone `weatherstation_nws.NWSClient` for NWS zones and CWOP."""
+
+from __future__ import annotations
+
+from weatherstation_nws import NWSClient
+
+from ...formatting import SourceStatus, StatusLevel, to_utc_iso
+from ...http import per_attempt_timeout
+from ..base import SourceContext, SourceContribution, SourceResult
+from .cwop import fetch_cwop_observation
+from .fusion import fetch_nws_fusion
+
+
+class NWSSourceAdapter:
+    """Adapter fetching NWS active alerts and zone forecasts via standalone `weatherstation_nws`."""
+
+    name = "nws"
+
+    def is_enabled(self, ctx: SourceContext) -> bool:
+        return ctx.config.sources.nws.enabled
+
+    async def fetch(self, ctx: SourceContext) -> SourceResult:
+        nws_cfg = ctx.config.sources.nws
+        if ctx.clients.nws is None and not nws_cfg.user_agent:
+            return SourceResult(
+                name=self.name,
+                status=SourceStatus(
+                    status="disabled",
+                    fetched_at_utc=ctx.generated_at_utc,
+                    error="sources.nws.user_agent is not configured",
+                ),
+            )
+
+        async def _run(client: NWSClient) -> SourceResult:
+            fusion = await fetch_nws_fusion(
+                client,
+                alert_zones=nws_cfg.alert_zones,
+                snow_zones=nws_cfg.snow_zones,
+                snow_level_threshold_m=float(nws_cfg.snow_level_threshold_m),
+                now=ctx.now_utc,
+            )
+            if fusion.status.status == "offline":
+                stale = self.carryover(ctx, fusion.status.error or "NWS offline", sub_sources=fusion.status.sub_sources)
+                if stale is not None:
+                    return stale
+            return SourceResult(
+                name=self.name,
+                status=fusion.status,
+                contribution=SourceContribution(
+                    nws_alerts=list(fusion.alerts),
+                    nws_zones=dict(fusion.zone_forecasts),
+                ),
+            )
+
+        if ctx.clients.nws is not None:
+            return await _run(ctx.clients.nws)
+
+        assert nws_cfg.user_agent is not None
+        timeout = per_attempt_timeout(ctx.config.sources.timeout_seconds)
+        async with NWSClient(nws_cfg.user_agent, timeout=timeout) as owned:
+            return await _run(owned)
+
+    def carryover(
+        self,
+        ctx: SourceContext,
+        error: str,
+        *,
+        sub_sources: dict[str, SourceStatus] | None = None,
+    ) -> SourceResult | None:
+        prev = ctx.previous_snapshot
+        if prev is None or not (prev.alerts.nws or prev.forecast.nws_zones):
+            return None
+        prev_status = prev.source_status.get(self.name)
+        return SourceResult(
+            name=self.name,
+            status=SourceStatus(
+                status="stale",
+                fetched_at_utc=ctx.generated_at_utc,
+                data_timestamp_utc=prev_status.data_timestamp_utc if prev_status else None,
+                error=error,
+                sub_sources=sub_sources or {},
+            ),
+            contribution=SourceContribution(
+                nws_alerts=list(prev.alerts.nws),
+                nws_zones=dict(prev.forecast.nws_zones),
+            ),
+        )
+
+
+class CWOPSourceAdapter:
+    """Adapter fetching CWOP/MADIS surface observations via standalone `weatherstation_nws`."""
+
+    name = "cwop"
+
+    def is_enabled(self, ctx: SourceContext) -> bool:
+        return ctx.config.sources.cwop.enabled
+
+    async def fetch(self, ctx: SourceContext) -> SourceResult:
+        cwop_cfg = ctx.config.sources.cwop
+        station_id = cwop_cfg.effective_station_id
+        assert station_id is not None
+
+        user_agent = ctx.config.sources.nws.user_agent
+        if ctx.clients.nws is None and not user_agent:
+            return SourceResult(
+                name=self.name,
+                status=SourceStatus(
+                    status="disabled",
+                    fetched_at_utc=ctx.generated_at_utc,
+                    error="sources.nws.user_agent is not configured",
+                ),
+            )
+
+        async def _run(client: NWSClient) -> SourceResult:
+            obs = await fetch_cwop_observation(
+                client,
+                station_id,
+                stale_after_minutes=cwop_cfg.stale_after_minutes,
+                now=ctx.now_utc,
+            )
+            level: StatusLevel = (
+                "ok" if obs.status == "active" else ("stale" if obs.status == "stale" else "offline")
+            )
+            return SourceResult(
+                name=self.name,
+                status=SourceStatus(
+                    status=level,
+                    fetched_at_utc=ctx.generated_at_utc,
+                    data_timestamp_utc=to_utc_iso(obs.observed_at),
+                    error=obs.detail,
+                ),
+                contribution=SourceContribution(raw_cwop=obs),
+            )
+
+        if ctx.clients.nws is not None:
+            return await _run(ctx.clients.nws)
+
+        assert user_agent is not None
+        timeout = per_attempt_timeout(ctx.config.sources.timeout_seconds)
+        async with NWSClient(user_agent, timeout=timeout) as owned:
+            return await _run(owned)
+
+    def carryover(self, ctx: SourceContext, error: str) -> SourceResult | None:
+        # Surface telemetry is never carried over stale into current conditions.
+        return None

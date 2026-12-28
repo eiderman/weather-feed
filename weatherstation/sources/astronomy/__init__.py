@@ -51,21 +51,18 @@ from .swpc import (
 )
 
 
-async def fetch_astronomy_snapshot(
+async def build_local_astronomy(
     latitude: float,
     longitude: float,
     *,
     elevation: Length | float | int = 0.0,
     tz_name: str = "America/Los_Angeles",
     now: datetime | None = None,
-    swpc_client: SWPCClient | None = None,
-    include_ovation: bool = True,
-    include_solar_wind: bool = True,
     upcoming_shower_days: int = 14,
     meteor_cache_path: Path | str | None = None,
     meteor_cache_max_age_days: int = DEFAULT_METEOR_CACHE_MAX_AGE_DAYS,
-) -> AstronomySnapshot:
-    """Compute local sun/moon + meteor showers and fetch NOAA SWPC aurora data."""
+) -> tuple[AstronomySnapshot, str | None]:
+    """Compute local sun/moon, upcoming darkness/lunar times, and meteor showers (no SWPC)."""
     fetched_at = now if now is not None else datetime.now(timezone.utc)
     if fetched_at.tzinfo is None:
         fetched_at = fetched_at.replace(tzinfo=timezone.utc)
@@ -79,7 +76,7 @@ async def fetch_astronomy_snapshot(
         tz_name=tz_name,
         now=fetched_at,
     )
-    catalog, _catalog_error = await load_meteor_shower_catalog(
+    catalog, catalog_error = await load_meteor_shower_catalog(
         meteor_cache_path,
         max_age_days=meteor_cache_max_age_days,
         now=fetched_at,
@@ -113,6 +110,45 @@ async def fetch_astronomy_snapshot(
             tz_name=tz_name,
         ),
     )
+    return (
+        AstronomySnapshot(
+            fetched_at=fetched_at,
+            sun_moon=sun_moon,
+            aurora=None,
+            meteor_showers=showers,
+            upcoming_darkness_windows=upcoming_darkness,
+            upcoming_lunar_times=upcoming_lunar,
+        ),
+        catalog_error,
+    )
+
+
+async def fetch_astronomy_snapshot(
+    latitude: float,
+    longitude: float,
+    *,
+    elevation: Length | float | int = 0.0,
+    tz_name: str = "America/Los_Angeles",
+    now: datetime | None = None,
+    swpc_client: SWPCClient | None = None,
+    include_ovation: bool = True,
+    include_solar_wind: bool = True,
+    upcoming_shower_days: int = 14,
+    meteor_cache_path: Path | str | None = None,
+    meteor_cache_max_age_days: int = DEFAULT_METEOR_CACHE_MAX_AGE_DAYS,
+) -> AstronomySnapshot:
+    """Compute local sun/moon + meteor showers and fetch NOAA SWPC aurora data."""
+    local_snapshot, _catalog_error = await build_local_astronomy(
+        latitude,
+        longitude,
+        elevation=elevation,
+        tz_name=tz_name,
+        now=now,
+        upcoming_shower_days=upcoming_shower_days,
+        meteor_cache_path=meteor_cache_path,
+        meteor_cache_max_age_days=meteor_cache_max_age_days,
+    )
+    fetched_at = local_snapshot.fetched_at
 
     if swpc_client is not None:
         aurora = await swpc_client.get_aurora_snapshot(
@@ -134,11 +170,11 @@ async def fetch_astronomy_snapshot(
 
     return AstronomySnapshot(
         fetched_at=fetched_at,
-        sun_moon=sun_moon,
+        sun_moon=local_snapshot.sun_moon,
         aurora=aurora,
-        meteor_showers=showers,
-        upcoming_darkness_windows=upcoming_darkness,
-        upcoming_lunar_times=upcoming_lunar,
+        meteor_showers=local_snapshot.meteor_showers,
+        upcoming_darkness_windows=local_snapshot.upcoming_darkness_windows,
+        upcoming_lunar_times=local_snapshot.upcoming_lunar_times,
     )
 
 

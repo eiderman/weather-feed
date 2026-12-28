@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Literal
 
 from weatherstation_nws import NWSAPIError, NWSClient, StationObservation
 from weatherstation_units import Length, Pressure, Speed, Temperature, degrees_to_cardinal
+
+from ...formatting import utc_now
 
 ObservationStatus = Literal["active", "stale", "offline"]
 
@@ -75,14 +77,6 @@ def _has_measurements(obs: StationObservation) -> bool:
     )
 
 
-def _utc_now(now: datetime | None) -> datetime:
-    if now is None:
-        return datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        return now.replace(tzinfo=timezone.utc)
-    return now.astimezone(timezone.utc)
-
-
 async def fetch_cwop_observation(
     nws_client: NWSClient,
     station_id: str,
@@ -97,7 +91,7 @@ async def fetch_cwop_observation(
     if stale_after_minutes < 0:
         raise ValueError("stale_after_minutes must be >= 0")
 
-    reference_now = _utc_now(now)
+    reference_now = utc_now(now)
     obs: StationObservation | None = None
     fallback_needed = False
 

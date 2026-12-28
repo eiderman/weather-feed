@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import csv
 import io
-import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
 import httpx
+
+from weatherstation.http import request_with_retry
 
 from .exceptions import AWDBAPIError
 
@@ -139,11 +142,18 @@ class AWDBClient:
         base_url: str = DEFAULT_AWDB_BASE_URL,
         timeout: float = 180.0,
         client: httpx.AsyncClient | None = None,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.5,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if not user_agent.strip():
             raise ValueError("user_agent must be non-empty")
+        self.user_agent = user_agent
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.max_retries = max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
+        self._sleep = sleep
         parsed = httpx.URL(self.base_url)
         self.report_base_url = f"{parsed.scheme}://{parsed.host}"
         self._owns_client = client is None
@@ -190,7 +200,15 @@ class AWDBClient:
         else:
             url = f"{self.base_url}{path_or_url}"
         try:
-            response = await self.client.request(method=method, url=url, params=params, follow_redirects=True)
+            response = await request_with_retry(
+                self.client,
+                method,
+                url,
+                params=params,
+                max_retries=self.max_retries,
+                retry_backoff_seconds=self.retry_backoff_seconds,
+                sleep=self._sleep,
+            )
         except httpx.HTTPError as exc:
             raise AWDBAPIError(f"Request failed: {exc}") from exc
         if response.status_code >= 400:
@@ -223,7 +241,15 @@ class AWDBClient:
         else:
             url = f"{self.base_url}{path_or_url}"
         try:
-            response = await self.client.request(method=method, url=url, params=params, follow_redirects=True)
+            response = await request_with_retry(
+                self.client,
+                method,
+                url,
+                params=params,
+                max_retries=self.max_retries,
+                retry_backoff_seconds=self.retry_backoff_seconds,
+                sleep=self._sleep,
+            )
         except httpx.HTTPError as exc:
             raise AWDBAPIError(f"Request failed: {exc}") from exc
         if response.status_code >= 400:
@@ -484,95 +510,3 @@ class AWDBClient:
             day = f"{year:04d}-01-01"
             return day, day
         return None
-
-    @staticmethod
-    def _parse_data_payload(
-        payload: Any,
-        *,
-        station_triplet: str,
-        element_code: str,
-        ordinal: int,
-        duration: str,
-    ) -> list[SnotelObservation]:
-        observations: list[SnotelObservation] = []
-        if not isinstance(payload, list):
-            return observations
-
-        for station_block in payload:
-            if not isinstance(station_block, dict):
-                continue
-            resolved_station_triplet = station_block.get("stationTriplet")
-            if not isinstance(resolved_station_triplet, str) or not resolved_station_triplet:
-                resolved_station_triplet = station_triplet
-            data_blocks = station_block.get("data")
-            if not isinstance(data_blocks, list):
-                continue
-
-            for data_block in data_blocks:
-                if not isinstance(data_block, dict):
-                    continue
-                station_element = data_block.get("stationElement")
-                resolved_element_code = element_code
-                resolved_ordinal = ordinal
-                resolved_duration = duration
-                if isinstance(station_element, dict):
-                    ec = station_element.get("elementCode")
-                    if isinstance(ec, str) and ec:
-                        resolved_element_code = ec
-                    ord_raw = AWDBClient._to_int(station_element.get("ordinal"))
-                    if ord_raw is not None:
-                        resolved_ordinal = ord_raw
-                    dur_raw = station_element.get("durationName")
-                    if isinstance(dur_raw, str) and dur_raw:
-                        resolved_duration = dur_raw
-
-                values = data_block.get("values")
-                if not isinstance(values, list):
-                    continue
-                for row in values:
-                    if not isinstance(row, dict):
-                        continue
-                    bounds = AWDBClient._build_date_bounds(row, duration=resolved_duration)
-                    if not bounds:
-                        continue
-                    start_date, end_date = bounds
-                    extras = {
-                        key: value
-                        for key, value in row.items()
-                        if key
-                        not in {
-                            "date",
-                            "collectionDate",
-                            "year",
-                            "month",
-                            "monthPart",
-                            "value",
-                            "qcFlag",
-                            "qaFlag",
-                            "origValue",
-                            "origQcFlag",
-                            "average",
-                            "median",
-                        }
-                    }
-                    if isinstance(station_element, dict):
-                        extras["stationElement"] = station_element
-                    observations.append(
-                        SnotelObservation(
-                            station_triplet=resolved_station_triplet,
-                            element_code=resolved_element_code,
-                            ordinal=resolved_ordinal,
-                            duration=resolved_duration,
-                            start_date=start_date,
-                            end_date=end_date,
-                            value=AWDBClient._to_float(row.get("value")),
-                            qc_flag=str(row.get("qcFlag")) if row.get("qcFlag") is not None else None,
-                            qa_flag=str(row.get("qaFlag")) if row.get("qaFlag") is not None else None,
-                            orig_value=AWDBClient._to_float(row.get("origValue")),
-                            orig_qc_flag=str(row.get("origQcFlag")) if row.get("origQcFlag") is not None else None,
-                            average=AWDBClient._to_float(row.get("average")),
-                            median=AWDBClient._to_float(row.get("median")),
-                            extras=json.loads(json.dumps(extras, default=str)) if extras else None,
-                        )
-                    )
-        return observations
