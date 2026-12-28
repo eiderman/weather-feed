@@ -50,7 +50,23 @@ def test_install_dry_run_system_mode_uses_current_user_and_no_hardcoded_python(t
     assert "--python 3.12" not in out
     assert "PrivateTmp=" not in out
     assert "IOSchedulingClass=" not in out
+    assert "--allow-existing" in out or "-m venv" in out
     assert not env_file.exists()
+
+
+def test_install_dry_run_rebuild_passes_clear(tmp_path: Path) -> None:
+    proc = _run_install(
+        "--dry-run",
+        "--rebuild",
+        "--systemd",
+        "none",
+        "--venv",
+        str(tmp_path / ".venv"),
+        "--env-file",
+        str(tmp_path / "deploy.env"),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "--clear" in proc.stdout
 
 
 def test_install_dry_run_user_mode_and_15min_cadence(tmp_path: Path) -> None:

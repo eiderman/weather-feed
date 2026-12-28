@@ -21,6 +21,7 @@ USER_AGENT=""
 CADENCE="hourly"
 SYSTEMD_MODE="system"
 INSTALL_DEV=0
+REBUILD_VENV=0
 BOOTSTRAP_SNOTEL=0
 ENABLE_TIMER=1
 PUSH_FLAG="--push"
@@ -50,6 +51,7 @@ Options:
   --cadence hourly|15min   Timer cadence (default: hourly; 15min adds --skip-if-unchanged)
   --no-push                Omit --push from systemd ExecStart
   --dev                    Install dev dependencies (pytest) via ".[dev]"
+  --rebuild                Recreate the virtualenv from scratch (--clear)
   --bootstrap-snotel       Run one-time DAILY SNOTEL SQLite backfill + outlier cleanup
   --systemd MODE           systemd install mode: system | user | none (default: system)
   --no-enable              Install systemd units without enabling/starting the timer
@@ -73,6 +75,7 @@ while [[ $# -gt 0 ]]; do
     --cadence) CADENCE="$2"; shift 2 ;;
     --no-push) PUSH_FLAG=""; shift ;;
     --dev) INSTALL_DEV=1; shift ;;
+    --rebuild) REBUILD_VENV=1; shift ;;
     --bootstrap-snotel) BOOTSTRAP_SNOTEL=1; shift ;;
     --systemd) SYSTEMD_MODE="$2"; shift 2 ;;
     --no-enable) ENABLE_TIMER=0; shift ;;
@@ -229,17 +232,26 @@ echo "    systemd mode : ${SYSTEMD_MODE}"
 
 # 1. Build / install virtualenv
 if command -v uv >/dev/null 2>&1; then
-  echo "==> Creating virtualenv and installing (${INSTALL_SPEC}) with uv"
-  if [[ -n "${PYTHON_SPEC}" ]]; then
-    run_cmd uv venv "${VENV_DIR}" --python "${PYTHON_SPEC}"
+  echo "==> Creating/updating virtualenv and installing (${INSTALL_SPEC}) with uv"
+  UV_VENV_ARGS=("${VENV_DIR}")
+  if [[ "${REBUILD_VENV}" -eq 1 ]]; then
+    UV_VENV_ARGS+=(--clear)
   else
-    run_cmd uv venv "${VENV_DIR}"
+    UV_VENV_ARGS+=(--allow-existing)
   fi
+  if [[ -n "${PYTHON_SPEC}" ]]; then
+    UV_VENV_ARGS+=(--python "${PYTHON_SPEC}")
+  fi
+  run_cmd uv venv "${UV_VENV_ARGS[@]}"
   run_cmd uv pip install --python "${VENV_DIR}/bin/python" -e "${REPO_DIR}/${INSTALL_SPEC}"
 else
   PYTHON_BIN="${PYTHON_SPEC:-python3}"
-  echo "==> uv not found; creating virtualenv and installing (${INSTALL_SPEC}) with ${PYTHON_BIN}"
-  run_cmd "${PYTHON_BIN}" -m venv "${VENV_DIR}"
+  echo "==> uv not found; creating/updating virtualenv and installing (${INSTALL_SPEC}) with ${PYTHON_BIN}"
+  VENV_ARGS=("${VENV_DIR}")
+  if [[ "${REBUILD_VENV}" -eq 1 ]]; then
+    VENV_ARGS=(--clear "${VENV_DIR}")
+  fi
+  run_cmd "${PYTHON_BIN}" -m venv "${VENV_ARGS[@]}"
   run_cmd "${VENV_DIR}/bin/pip" install --upgrade pip
   run_cmd "${VENV_DIR}/bin/pip" install -e "${REPO_DIR}/${INSTALL_SPEC}"
 fi
