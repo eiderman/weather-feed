@@ -84,8 +84,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=20.0,
-        help="Per-source timeout in seconds (default: 20.0)",
+        default=45.0,
+        help="Per-source timeout in seconds (default: 45.0)",
     )
     parser.add_argument(
         "--export-schema",

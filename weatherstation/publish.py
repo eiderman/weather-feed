@@ -295,7 +295,7 @@ async def run_publish(
     use_existing_as_previous: bool = True,
     meteor_cache_path: Path | None = None,
     nws_user_agent: str | None = None,
-    source_timeout_seconds: float = 20.0,
+    source_timeout_seconds: float = 45.0,
     lock_path: Path | None = None,
     skip_if_unchanged: bool = False,
     heartbeat_minutes: int = 60,
@@ -453,6 +453,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     default_git_branch = os.environ.get("WEATHER_GIT_BRANCH", "main").strip() or "main"
     default_lock = _env_path("WEATHER_LOCK_FILE")
     default_verification_db = _env_path("VERIFICATION_DB_PATH")
+    raw_timeout = os.environ.get("WEATHER_SOURCE_TIMEOUT", "").strip()
+    default_timeout = float(raw_timeout) if raw_timeout else 45.0
 
     parser = argparse.ArgumentParser(
         description="Overlap-safe weather snapshot collector and diff-friendly Git publisher."
@@ -511,8 +513,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=20.0,
-        help="Per-source timeout in seconds (default: 20.0)",
+        default=default_timeout,
+        help="Per-source timeout in seconds (default: $WEATHER_SOURCE_TIMEOUT or 45.0)",
     )
     parser.add_argument(
         "--lock-file",

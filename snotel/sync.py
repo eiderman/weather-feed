@@ -546,10 +546,18 @@ def _build_year_windows(start_date: str, end_date: str) -> list[tuple[str, str]]
     return windows
 
 
+def _resolve_sync_user_agent(user_agent: str | None, awdb_client: AWDBClient | None) -> str:
+    if user_agent and user_agent.strip():
+        return user_agent.strip()
+    if awdb_client is not None:
+        return awdb_client.user_agent
+    raise ValueError("user_agent is required when awdb_client is not provided")
+
+
 async def get_elements_for_duration(
     *,
     station_triplet: str,
-    user_agent: str,
+    user_agent: str | None = None,
     duration: Duration | str = Duration.DAILY,
     base_url: str = DEFAULT_AWDB_BASE_URL,
     awdb_client: AWDBClient | None = None,
@@ -558,7 +566,8 @@ async def get_elements_for_duration(
     if awdb_client is not None:
         station_elements = await awdb_client.get_station_elements(station_triplet)
     else:
-        async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
+        resolved_ua = _resolve_sync_user_agent(user_agent, None)
+        async with AWDBClient(user_agent=resolved_ua, base_url=base_url) as client:
             station_elements = await client.get_station_elements(station_triplet)
     matching = {
         str(item.get("elementCode")).upper()
@@ -892,7 +901,7 @@ async def replace_history(
     *,
     db_path: str | Path,
     station_triplet: str,
-    user_agent: str,
+    user_agent: str | None = None,
     duration: Duration | str = Duration.DAILY,
     base_url: str = DEFAULT_AWDB_BASE_URL,
     elements: list[str] | None = None,
@@ -902,6 +911,7 @@ async def replace_history(
     awdb_client: AWDBClient | None = None,
 ) -> int:
     """Populate missing years for the requested duration (default DAILY) in bounded parallel batches."""
+    resolved_ua = _resolve_sync_user_agent(user_agent, awdb_client)
     duration_enum = _normalize_duration(duration)
     store = SnotelSQLiteStore(db_path)
     await store.initialize()
@@ -909,7 +919,7 @@ async def replace_history(
     async def _run_with_client(client: AWDBClient) -> int:
         selected_elements = elements or await get_elements_for_duration(
             station_triplet=station_triplet,
-            user_agent=user_agent,
+            user_agent=resolved_ua,
             duration=duration_enum,
             awdb_client=client,
         )
@@ -952,7 +962,7 @@ async def replace_history(
 
     if awdb_client is not None:
         return await _run_with_client(awdb_client)
-    async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
+    async with AWDBClient(user_agent=resolved_ua, base_url=base_url) as client:
         return await _run_with_client(client)
 
 
@@ -960,7 +970,7 @@ async def update_history(
     *,
     db_path: str | Path,
     station_triplet: str,
-    user_agent: str,
+    user_agent: str | None = None,
     duration: Duration | str = Duration.DAILY,
     base_url: str = DEFAULT_AWDB_BASE_URL,
     elements: list[str] | None = None,
@@ -970,6 +980,7 @@ async def update_history(
     awdb_client: AWDBClient | None = None,
 ) -> int:
     """Incrementally populate new rows for the requested duration (default DAILY) from earliest watermark."""
+    resolved_ua = _resolve_sync_user_agent(user_agent, awdb_client)
     duration_enum = _normalize_duration(duration)
     store = SnotelSQLiteStore(db_path)
     await store.initialize()
@@ -977,7 +988,7 @@ async def update_history(
     async def _run_with_client(client: AWDBClient) -> int:
         selected_elements = elements or await get_elements_for_duration(
             station_triplet=station_triplet,
-            user_agent=user_agent,
+            user_agent=resolved_ua,
             duration=duration_enum,
             awdb_client=client,
         )
@@ -1024,7 +1035,7 @@ async def update_history(
 
     if awdb_client is not None:
         return await _run_with_client(awdb_client)
-    async with AWDBClient(user_agent=user_agent, base_url=base_url) as client:
+    async with AWDBClient(user_agent=resolved_ua, base_url=base_url) as client:
         return await _run_with_client(client)
 
 

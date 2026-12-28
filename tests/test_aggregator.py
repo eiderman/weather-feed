@@ -747,3 +747,102 @@ def test_checked_in_json_schema_matches_model() -> None:
     assert SCHEMA_PATH.exists(), f"Missing checked-in schema: {SCHEMA_PATH}"
     checked_in = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     assert checked_in == build_json_schema()
+
+
+def test_snotel_db_update_passes_user_agent(tmp_path: Path) -> None:
+    db_path = tmp_path / "blewett_update.sqlite"
+
+    def _snotel_with_metadata() -> httpx.MockTransport:
+        base_handler = _mock_snotel_handler()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/services/v1/stations"):
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "stationTriplet": "352:WA:SNTL",
+                            "stationElements": [
+                                {"elementCode": "SNWD", "durationName": "DAILY", "beginDate": "2026-12-25"},
+                                {"elementCode": "WTEQ", "durationName": "DAILY", "beginDate": "2026-12-25"},
+                            ],
+                        }
+                    ],
+                )
+            return base_handler.handle_request(request)
+
+        return httpx.MockTransport(handler)
+
+    async def _run() -> WeatherSnapshot:
+        store = SnotelSQLiteStore(db_path)
+        await store.initialize()
+        await store.upsert_observations(
+            [
+                SnotelObservation("352:WA:SNTL", "SNWD", 1, Duration.DAILY, "2026-12-26", "2026-12-26", 18.0),
+                SnotelObservation("352:WA:SNTL", "WTEQ", 1, Duration.DAILY, "2026-12-26", "2026-12-26", 5.0),
+            ]
+        )
+        async with (
+            httpx.AsyncClient(transport=_mock_open_meteo_handler()) as om_http,
+            httpx.AsyncClient(base_url="https://api.weather.gov", transport=_mock_nws_handler()) as nws_http,
+            httpx.AsyncClient(transport=_snotel_with_metadata()) as snotel_http,
+            httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
+        ):
+            return await build_weather_snapshot(
+                SiteConfig(),
+                snotel_db=db_path,
+                snotel_update_db=True,
+                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=0),
+                nws_client=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                awdb_client=AWDBClient("weatherstation-test", client=snotel_http),
+                swpc_client=SWPCClient(client=swpc_http, max_retries=0),
+                now=FIXED_NOW,
+            )
+
+    snap = asyncio.run(_run())
+    assert snap.source_status["snotel"].status == "ok"
+    assert snap.source_status["snotel"].sub_sources["daily"].status == "ok"
+    assert snap.source_status["snotel"].sub_sources["daily"].error is None
+
+
+def test_per_attempt_timeout_leaves_retry_headroom_and_open_meteo_retries_timeout() -> None:
+    from weatherstation.aggregator import _per_attempt_timeout
+
+    assert _per_attempt_timeout(45.0) == 15.0
+    assert _per_attempt_timeout(20.0) == 8.0
+    assert _per_attempt_timeout(3.0) == 3.0
+
+    attempts = {"forecast": 0}
+    base_om = _mock_open_meteo_handler()
+
+    def flaky_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/forecast":
+            attempts["forecast"] += 1
+            if attempts["forecast"] == 1:
+                raise httpx.ReadTimeout("simulated timeout", request=request)
+        return base_om.handle_request(request)
+
+    async def _sleep(_: float) -> None:
+        return None
+
+    async def _run() -> WeatherSnapshot:
+        cfg = SiteConfig(
+            nws_alert_zones=(),
+            nws_snow_zones=(),
+            snotel_triplet=None,
+            cwop_station_id=None,
+            madis_station_id=None,
+            enable_air_quality=False,
+            enable_astronomy=False,
+            enable_aurora=False,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(flaky_handler)) as om_http:
+            return await build_weather_snapshot(
+                cfg,
+                open_meteo_client=OpenMeteoClient(client=om_http, max_retries=2, sleep=_sleep),
+                now=FIXED_NOW,
+            )
+
+    snap = asyncio.run(_run())
+    assert attempts["forecast"] == 2
+    assert snap.source_status["open_meteo"].status == "ok"
