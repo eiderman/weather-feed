@@ -72,11 +72,11 @@ Because the Pi uses WAL mode, take a safe online backup with `sqlite3` rather th
 
 ```bash
 # On the Pi
-sqlite3 /home/pi/weatherstation-data/forecast_verification.sqlite \
+sqlite3 "$HOME/weatherstation-data/forecast_verification.sqlite" \
   ".backup /tmp/forecast_verification_export.sqlite"
 
 # From your workstation
-scp pi@<pi-host>:/tmp/forecast_verification_export.sqlite ./forecast_verification.sqlite
+scp "$USER@<pi-host>:/tmp/forecast_verification_export.sqlite" ./forecast_verification.sqlite
 ```
 
 ---
