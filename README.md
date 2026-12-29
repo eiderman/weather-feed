@@ -1,6 +1,6 @@
 # WeatherStation
 
-WeatherStation pulls mountain weather, snowpack, border-zone alerts, wildfire smoke, and night-sky forecasts from five stubbornly different APIs, settles their disagreements, and writes one clean metric JSON file. Run it on a Raspberry Pi, point a static webpage or an e-paper screen at the output, and walk away.
+WeatherStation pulls weather, alerts, air quality, snowpack, and night-sky forecasts from five stubbornly different APIs, settles their disagreements, and writes one clean metric JSON file. It works anywhere Open-Meteo reaches, and earns its keep in rural or mountain spots where elevation overrides, NWS border zones, and SNOTEL stations matter. Run it on a Raspberry Pi, point a static webpage or an e-paper screen at the output, and walk away.
 
 ## Packages
 
@@ -54,7 +54,7 @@ To serve thin web or mobile clients with zero backend, point WeatherStation at a
 ```bash
 # Single site -> ~/weather-pages/weather.json
 ./deploy/install.sh \
-  --config sites/old_blewett_pass.json \
+  --config sites/seattle.json \
   --git-repo-dir ~/weather-pages \
   --user-agent "(my-weatherstation, you@example.com)"
 
@@ -125,7 +125,7 @@ Give `--config-dir` (or `WEATHERSTATION_CONFIG_DIR`) a folder of `*.json` site c
 Keep contact strings out of committed JSON by passing them in the environment:
 
 ```bash
-export WEATHERSTATION_CONFIG_PATH=sites/old_blewett_pass.json
+export WEATHERSTATION_CONFIG_PATH=sites/seattle.json
 export WEATHERSTATION_SOURCES__NWS__USER_AGENT="(my-weatherstation, you@example.com)"
 ```
 
@@ -145,7 +145,7 @@ weatherstation migrate-config \
 
 ```bash
 # Single-site collect
-weatherstation collect --config sites/old_blewett_pass.json --out data/weather.json
+weatherstation collect --config sites/seattle.json --out data/weather.json
 
 # Multi-site collect (<slug>.json + index.json)
 weatherstation collect --config-dir ~/my-sites --output-dir data/weather
@@ -154,7 +154,7 @@ weatherstation collect --config-dir ~/my-sites --output-dir data/weather
 weatherstation publish --config-dir ~/my-sites --output-dir ~/weather-data/weather --no-git
 
 # Git publish (atomic write, commit updated files, push with rebase retry)
-weatherstation publish --config sites/old_blewett_pass.json --dry-run
+weatherstation publish --config sites/seattle.json --dry-run
 weatherstation publish --config-dir ~/my-sites --output-dir ~/weather-pages/weather --push
 
 # Backfill or incrementally update local SNOTEL SQLite history
