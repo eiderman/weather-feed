@@ -1,6 +1,6 @@
 # WeatherStation
 
-WeatherStation pulls weather, alerts, air quality, snowpack, and night-sky forecasts from five stubbornly different APIs, settles their disagreements, and writes one clean metric JSON file. It works anywhere Open-Meteo reaches, and earns its keep in rural or mountain spots where elevation overrides, NWS border zones, and SNOTEL stations matter. Run it on a Raspberry Pi, point a static webpage or an e-paper screen at the output, and walk away.
+WeatherStation is a headless weather data producer. It pulls weather, alerts, air quality, snowpack, and night-sky forecasts from five stubbornly different APIs, settles their disagreements, and writes one versioned, pure-metric JSON contract ([schema](schema/weather_snapshot.schema.json)) for thin clients to render—whether a static webpage, an e-paper screen, or anything else that can read JSON from disk or HTTPS. It works anywhere Open-Meteo reaches, and earns its keep in rural or mountain spots where elevation overrides, NWS border zones, and SNOTEL stations matter.
 
 ## Packages
 
@@ -202,8 +202,10 @@ uv run --offline --isolated --with-editable . --with pytest pytest -v
 
 ## Related Projects
 
-- [blewett_weather](https://github.com/eiderman/blewett_weather) — Static web dashboard consuming WeatherStation JSON snapshots on GitHub Pages.
-- [weather_inky](https://github.com/eiderman/weather_inky) — Pimoroni Inky e-paper renderer for Raspberry Pi.
+WeatherStation does no rendering itself; these thin clients consume its versioned JSON output ([schema/weather_snapshot.schema.json](schema/weather_snapshot.schema.json)):
+
+- [blewett_weather](https://github.com/eiderman/blewett_weather) — Static web dashboard reading published snapshots over HTTPS on GitHub Pages.
+- [weather_inky](https://github.com/eiderman/weather_inky) — Pimoroni Inky e-paper display rendering snapshots on a Raspberry Pi.
 
 ## Further Reading
 
