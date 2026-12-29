@@ -1,5 +1,11 @@
-"""Forecast verification archive storage and accuracy scoring."""
+"""Forecast verification archive storage, extraction, and accuracy scoring."""
 
+from .extract import (
+    ForecastRecord,
+    ObservationRecord,
+    extract_forecast_records,
+    extract_observation_records,
+)
 from .scoring import (
     DAILY_METRICS,
     LEAD_BUCKET_ORDER,
@@ -9,12 +15,8 @@ from .scoring import (
     lead_bucket_for_hours,
 )
 from .store import (
-    ForecastRecord,
-    ObservationRecord,
     VerificationCounts,
     VerificationLogStore,
-    extract_forecast_records,
-    extract_observation_records,
     log_snapshot_to_db,
 )
 

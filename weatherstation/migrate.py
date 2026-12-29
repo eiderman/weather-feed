@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
-import json
 import shlex
 from pathlib import Path
 from typing import Any
@@ -169,72 +167,3 @@ def render_env_file(config_path: Path, env_vars: dict[str, str]) -> str:
         escaped = value.replace('"', '\\"')
         lines.append(f'{key}="{escaped}"')
     return "\n".join(lines) + "\n"
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Translate a legacy flat SiteConfig JSON (+ optional deploy/.env) to WeatherStationConfig."
-    )
-    parser.add_argument(
-        "--old-config",
-        type=Path,
-        required=True,
-        help="Path to legacy flat site JSON file",
-    )
-    parser.add_argument(
-        "--old-env",
-        type=Path,
-        default=None,
-        help="Optional path to legacy deploy/.env file",
-    )
-    parser.add_argument(
-        "--out",
-        type=Path,
-        required=True,
-        help="Destination path for translated WeatherStationConfig JSON",
-    )
-    parser.add_argument(
-        "--out-env",
-        type=Path,
-        default=None,
-        help="Optional destination path for minimal new deploy/.env (keeps NWS User-Agent out of JSON)",
-    )
-    parser.add_argument(
-        "--include-user-agent-in-json",
-        action="store_true",
-        help="Write NWS_USER_AGENT directly into the output JSON instead of --out-env",
-    )
-    return parser.parse_args(argv)
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    legacy_site = json.loads(args.old_config.read_text(encoding="utf-8"))
-    if not isinstance(legacy_site, dict):
-        raise ValueError(f"Legacy config must be a JSON object: {args.old_config}")
-    legacy_env = parse_dotenv_file(args.old_env) if args.old_env is not None else None
-
-    config, rec_env = translate_legacy_config(
-        legacy_site,
-        legacy_env,
-        include_user_agent_in_json=args.include_user_agent_in_json,
-    )
-
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    dumped = config.model_dump(mode="json")
-    args.out.write_text(json.dumps(dumped, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"Wrote migrated config to {args.out}")
-
-    if args.out_env is not None:
-        args.out_env.parent.mkdir(parents=True, exist_ok=True)
-        args.out_env.write_text(render_env_file(args.out.resolve(), rec_env), encoding="utf-8")
-        print(f"Wrote env file to {args.out_env}")
-    elif rec_env:
-        print("Set the following in your environment or deploy/.env:")
-        for key, value in sorted(rec_env.items()):
-            print(f'  {key}="{value}"')
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

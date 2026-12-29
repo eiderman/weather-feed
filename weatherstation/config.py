@@ -209,7 +209,7 @@ class SnotelSourceConfig(_ConfigModel):
     triplet: str | None = None
     db_path: Path | None = None
     duration: SnotelDurationName = "daily"
-    update_db: bool = True
+    update_db: bool = False
     temp_max_age_minutes: float = 60.0
 
     @property
@@ -246,11 +246,21 @@ class SourcesConfig(_ConfigModel):
     """Grouped data-source configuration."""
 
     timeout_seconds: float = 45.0
+    user_agent: str | None = None
     open_meteo: OpenMeteoSourceConfig = Field(default_factory=OpenMeteoSourceConfig)
     nws: NWSSourceConfig = Field(default_factory=NWSSourceConfig)
     cwop: CWOPSourceConfig = Field(default_factory=CWOPSourceConfig)
     snotel: SnotelSourceConfig = Field(default_factory=SnotelSourceConfig)
     astronomy: AstronomySourceConfig = Field(default_factory=AstronomySourceConfig)
+
+    @property
+    def effective_user_agent(self) -> str | None:
+        return self.user_agent or self.nws.user_agent
+
+    @field_validator("user_agent", mode="before")
+    @classmethod
+    def _coerce_user_agent(cls, value: Any) -> str | None:
+        return _normalize_optional_str(value)
 
 
 class ConditionsConfig(_ConfigModel):

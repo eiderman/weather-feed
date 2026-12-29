@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timezone
 from typing import Any
 
 import httpx
@@ -191,43 +190,33 @@ def test_get_forecast_elevation_override_and_metric_parsing() -> None:
         assert captured_params["hourly"] == ",".join(CURRENT_AND_HOURLY_VARIABLES)
         assert captured_params["daily"] == ",".join(DAILY_VARIABLES)
 
-        assert forecast.elevation is not None
-        assert forecast.elevation.m == pytest.approx(1308.0)
+        assert forecast.elevation_m == 1308
         assert forecast.current is not None
-        assert forecast.current.time == datetime(2026, 12, 26, 20, 15, tzinfo=timezone.utc)
-        assert forecast.current.temperature is not None
-        assert forecast.current.temperature.c == pytest.approx(-0.5)
-        assert forecast.current.apparent_temperature is not None
-        assert forecast.current.apparent_temperature.c == pytest.approx(-4.0)
-        assert forecast.current.wind_speed is not None
-        assert forecast.current.wind_speed.mps == pytest.approx(5.0)
-        assert forecast.current.precipitation is not None
-        assert forecast.current.precipitation.mm == pytest.approx(1.2)
-        assert forecast.current.snowfall is not None
-        assert forecast.current.snowfall.mm == pytest.approx(15.0)  # 1.5 cm -> 15 mm
-        assert forecast.current.snow_depth is not None
-        assert forecast.current.snow_depth.m == pytest.approx(0.85)
-        assert forecast.current.freezing_level_height is not None
-        assert forecast.current.freezing_level_height.m == pytest.approx(1400.0)
+        assert forecast.current.observed_at_utc == "2026-12-26T20:15:00Z"
+        assert forecast.current.temperature_c == pytest.approx(-0.5)
+        assert forecast.current.apparent_temperature_c == pytest.approx(-4.0)
+        assert forecast.current.wind_speed_mps == pytest.approx(5.0)
+        assert forecast.current.precipitation_mm == pytest.approx(1.2)
+        assert forecast.current.snow_depth_m == pytest.approx(0.85)
+        assert forecast.current.freezing_level_height_m == pytest.approx(1400.0)
         assert forecast.current.uv_index == 1.4
         assert forecast.current.shortwave_radiation == 145.0
         assert forecast.current.weather_description == "Moderate snow fall"
 
         # Hourly: winter PST (-08:00) and summer PDT (-07:00) both converted to UTC via ZoneInfo
         assert len(forecast.hourly) == 2
-        assert forecast.hourly[0].time == datetime(2026, 12, 26, 20, 0, tzinfo=timezone.utc)
-        assert forecast.hourly[1].time == datetime(2026, 7, 15, 20, 0, tzinfo=timezone.utc)
-        assert forecast.hourly[1].apparent_temperature is not None
-        assert forecast.hourly[1].apparent_temperature.c == pytest.approx(33.0)
+        assert forecast.hourly[0].time_utc == "2026-12-26T20:00:00Z"
+        assert forecast.hourly[0].snowfall == pytest.approx(10.0)  # 1.0 cm -> 10 mm
+        assert forecast.hourly[1].time_utc == "2026-07-15T20:00:00Z"
+        assert forecast.hourly[1].apparent_temperature == pytest.approx(33.0)
         assert forecast.hourly[1].uv_index == 9.3
 
-        # Daily: native date + UTC sunrise/sunset
+        # Daily: ISO date + UTC sunrise/sunset
         assert len(forecast.daily) == 2
-        assert forecast.daily[0].date == date(2026, 12, 26)
-        assert forecast.daily[0].sunrise == datetime(2026, 12, 26, 15, 53, tzinfo=timezone.utc)
-        assert forecast.daily[0].sunset == datetime(2026, 12, 27, 0, 17, tzinfo=timezone.utc)
-        assert forecast.daily[0].snowfall_sum is not None
-        assert forecast.daily[0].snowfall_sum.mm == pytest.approx(85.0)  # 8.5 cm -> 85 mm
+        assert forecast.daily[0].date == "2026-12-26"
+        assert forecast.daily[0].sunrise_utc == "2026-12-26T15:53:00Z"
+        assert forecast.daily[0].sunset_utc == "2026-12-27T00:17:00Z"
+        assert forecast.daily[0].snowfall_sum == pytest.approx(85.0)  # 8.5 cm -> 85 mm
 
     asyncio.run(_run())
 
@@ -247,7 +236,8 @@ def test_get_forecast_converts_mixed_or_imperial_payload_units_safely() -> None:
     payload["current"]["wind_speed_10m"] = 10.0
     payload["current"]["snow_depth"] = 2.0
     payload["current"]["freezing_level_height"] = 5000.0
-    payload["current"]["snowfall"] = 1.0
+    payload["hourly_units"]["snowfall"] = "inch"
+    payload["hourly"]["snowfall"][0] = 1.0
 
     captured_params: dict[str, str] = {}
 
@@ -263,16 +253,11 @@ def test_get_forecast_converts_mixed_or_imperial_payload_units_safely() -> None:
         assert "elevation" not in captured_params
         assert "past_days" not in captured_params
         assert forecast.current is not None
-        assert forecast.current.temperature is not None
-        assert forecast.current.temperature.c == pytest.approx(0.0)
-        assert forecast.current.wind_speed is not None
-        assert forecast.current.wind_speed.mps == pytest.approx(4.4704)
-        assert forecast.current.snow_depth is not None
-        assert forecast.current.snow_depth.m == pytest.approx(0.6096)
-        assert forecast.current.freezing_level_height is not None
-        assert forecast.current.freezing_level_height.m == pytest.approx(1524.0)
-        assert forecast.current.snowfall is not None
-        assert forecast.current.snowfall.mm == pytest.approx(25.4)
+        assert forecast.current.temperature_c == pytest.approx(0.0)
+        assert forecast.current.wind_speed_mps == pytest.approx(4.4704)
+        assert forecast.current.snow_depth_m == pytest.approx(0.6096)
+        assert forecast.current.freezing_level_height_m == pytest.approx(1524.0)
+        assert forecast.hourly[0].snowfall == pytest.approx(25.4)
 
     asyncio.run(_run())
 
@@ -313,18 +298,15 @@ def test_get_air_quality_parsing() -> None:
                 aq = await client.get_air_quality(47.3482, -120.6734, forecast_days=3)
 
         assert captured_params["forecast_days"] == "3"
-        assert aq.elevation is not None
-        assert aq.elevation.m == pytest.approx(1308.0)
-        assert aq.current is not None
         # PDT = UTC-7 -> 14:00 local = 21:00 UTC
-        assert aq.current.time == datetime(2026, 8, 15, 21, 0, tzinfo=timezone.utc)
-        assert aq.current.us_aqi == 132.0
-        assert aq.current.pm2_5 == 48.2
-        assert aq.current.pm10 == 62.5
-        assert aq.current.ozone == 94.0
-        assert aq.current.dust == 1.5
+        assert aq.observed_at_utc == "2026-08-15T21:00:00Z"
+        assert aq.us_aqi == 132.0
+        assert aq.pm2_5 == 48.2
+        assert aq.pm10 == 62.5
+        assert aq.ozone == 94.0
+        assert aq.dust == 1.5
         assert len(aq.hourly) == 2
-        assert aq.hourly[1].time == datetime(2026, 8, 15, 22, 0, tzinfo=timezone.utc)
+        assert aq.hourly[1].time_utc == "2026-08-15T22:00:00Z"
         assert aq.hourly[1].us_aqi == 118.0
 
     asyncio.run(_run())
@@ -361,8 +343,7 @@ def test_open_meteo_retries_on_429_503_and_transport_error() -> None:
 
         assert attempts == 4
         assert sleeps == [0.5, 1.5, 2.0]
-        assert aq.current is not None
-        assert aq.current.us_aqi == 132.0
+        assert aq.us_aqi == 132.0
 
     asyncio.run(_run())
 

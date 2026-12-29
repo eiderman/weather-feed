@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import datetime
 
 from weatherstation_nws import NWSClient
 from weatherstation_units import CANONICAL_METRIC_UNITS
@@ -17,21 +16,20 @@ from .formatting import to_utc_iso, utc_now
 from .http import per_attempt_timeout
 from .resolve import resolve_current_conditions
 from .schema import (
-    AirQualitySection,
     AlertsSection,
-    AstronomySection,
-    AuroraSection,
-    DailyForecastItem,
     ForecastSection,
-    HourlyForecastItem,
     LocationInfo,
-    NWSAlertItem,
-    NWSZoneForecast,
     SnapshotMeta,
-    SnowpackSection,
     WeatherSnapshot,
 )
-from .sources import SourceAdapter, SourceClients, SourceContext, default_adapters, run_source
+from .sources import (
+    SourceAdapter,
+    SourceClients,
+    SourceContext,
+    default_adapters,
+    merge_contributions,
+    run_source,
+)
 
 
 async def build_weather_snapshot(
@@ -45,9 +43,6 @@ async def build_weather_snapshot(
     """Concurrently run enabled source adapters and assemble a deterministic WeatherSnapshot."""
     now_utc = utc_now(now)
     generated_at_utc = to_utc_iso(now_utc) or ""
-    site_tz = ZoneInfo(config.site.timezone)
-    today_local = now_utc.astimezone(site_tz).date()
-    yesterday_local = today_local - timedelta(days=1)
 
     active_adapters = tuple(adapters) if adapters is not None else default_adapters()
     base_clients = clients or SourceClients()
@@ -55,14 +50,15 @@ async def build_weather_snapshot(
     async with AsyncExitStack() as stack:
         # Share one standalone NWSClient (HTTP pool + TTLCache) across NWS and CWOP when both run.
         shared_nws = base_clients.nws
+        nws_ua = config.sources.nws.user_agent or config.sources.user_agent
         if (
             shared_nws is None
-            and config.sources.nws.user_agent
+            and nws_ua
             and (config.sources.nws.is_enabled or config.sources.cwop.enabled)
         ):
             shared_nws = await stack.enter_async_context(
                 NWSClient(
-                    config.sources.nws.user_agent,
+                    nws_ua,
                     timeout=per_attempt_timeout(config.sources.timeout_seconds),
                 )
             )
@@ -83,91 +79,38 @@ async def build_weather_snapshot(
         results = await asyncio.gather(*(run_source(adapter, ctx) for adapter in active_adapters))
 
     source_status = dict(sorted((res.name, res.status) for res in results))
-
-    open_meteo_hourly: list[HourlyForecastItem] = []
-    open_meteo_daily: list[DailyForecastItem] = []
-    air_quality: AirQualitySection | None = None
-    nws_alerts: list[NWSAlertItem] = []
-    nws_zones: dict[str, NWSZoneForecast] = {}
-    resolved_nws_alert_zones: list[str] | None = None
-    resolved_nws_snow_zones: list[str] | None = None
-    snowpack: SnowpackSection | None = None
-    aurora: AuroraSection | None = None
-    astronomy: AstronomySection | None = None
-    resolved_om_elevation_m: int | None = None
-
-    raw_open_meteo = None
-    raw_cwop = None
-    raw_snotel = None
-
-    for res in results:
-        c = res.contribution
-        if c.open_meteo_hourly is not None:
-            open_meteo_hourly = c.open_meteo_hourly
-        if c.open_meteo_daily is not None:
-            open_meteo_daily = c.open_meteo_daily
-        if c.air_quality is not None:
-            air_quality = c.air_quality
-        if c.nws_alerts is not None:
-            nws_alerts = c.nws_alerts
-        if c.nws_zones is not None:
-            nws_zones = c.nws_zones
-        if c.resolved_nws_alert_zones is not None:
-            resolved_nws_alert_zones = c.resolved_nws_alert_zones
-        if c.resolved_nws_snow_zones is not None:
-            resolved_nws_snow_zones = c.resolved_nws_snow_zones
-        if c.snowpack is not None:
-            snowpack = c.snowpack
-        if c.aurora is not None:
-            aurora = c.aurora
-        if c.astronomy is not None:
-            astronomy = c.astronomy
-        if c.resolved_elevation_m is not None:
-            resolved_om_elevation_m = c.resolved_elevation_m
-        if c.raw_open_meteo is not None:
-            raw_open_meteo = c.raw_open_meteo
-        if c.raw_cwop is not None:
-            raw_cwop = c.raw_cwop
-        if c.raw_snotel is not None:
-            raw_snotel = c.raw_snotel
+    merged = merge_contributions([res.contribution for res in results])
 
     current = resolve_current_conditions(
         config,
-        cwop=raw_cwop,
-        snotel=raw_snotel,
-        open_meteo=raw_open_meteo,
-        today_local=today_local,
-        yesterday_local=yesterday_local,
-        site_tz=site_tz,
+        cwop=merged.cwop_conditions,
+        snotel=merged.snotel_conditions,
+        open_meteo=merged.open_meteo_conditions,
         now_utc=now_utc,
+        previous_current=previous_snapshot.current if previous_snapshot is not None else None,
     )
-    if (
-        current.temperature.value is None
-        and previous_snapshot is not None
-        and previous_snapshot.current.temperature.value is not None
-    ):
-        current = previous_snapshot.current
 
+    nws_alerts = merged.nws_alerts or []
     forecast = ForecastSection(
         primary_source="open_meteo",
-        nws_zones=nws_zones,
-        open_meteo_hourly=open_meteo_hourly,
-        open_meteo_daily=open_meteo_daily,
+        nws_zones=merged.nws_zones or {},
+        open_meteo_hourly=merged.open_meteo_hourly or [],
+        open_meteo_daily=merged.open_meteo_daily or [],
     )
     synthetic_alerts = evaluate_synthetic_alerts(
         current=current,
         forecast=forecast,
         nws_alerts=nws_alerts,
-        air_quality=air_quality,
-        aurora=aurora,
-        astronomy=astronomy,
+        air_quality=merged.air_quality,
+        aurora=merged.aurora,
+        astronomy=merged.astronomy,
         generated_at_utc=generated_at_utc,
         now_utc=now_utc,
         thresholds=config.alerts,
     )
 
     resolved_elevation_m = (
-        config.site.elevation_m if config.site.elevation_m is not None else resolved_om_elevation_m
+        config.site.elevation_m if config.site.elevation_m is not None else merged.resolved_elevation_m
     )
 
     return WeatherSnapshot(
@@ -183,13 +126,13 @@ async def build_weather_snapshot(
             elevation=resolved_elevation_m,
             timezone=config.site.timezone,
             nws_alert_zones=(
-                resolved_nws_alert_zones
-                if resolved_nws_alert_zones is not None
+                merged.resolved_nws_alert_zones
+                if merged.resolved_nws_alert_zones is not None
                 else list(config.sources.nws.alert_zones)
             ),
             nws_snow_zones=(
-                resolved_nws_snow_zones
-                if resolved_nws_snow_zones is not None
+                merged.resolved_nws_snow_zones
+                if merged.resolved_nws_snow_zones is not None
                 else list(config.sources.nws.snow_zones)
             ),
             snotel_triplet=config.sources.snotel.triplet,
@@ -200,9 +143,9 @@ async def build_weather_snapshot(
         alerts=AlertsSection(nws=nws_alerts, synthetic=synthetic_alerts),
         current=current,
         forecast=forecast,
-        snowpack=snowpack,
-        air_quality=air_quality,
-        aurora=aurora,
-        astronomy=astronomy,
+        snowpack=merged.snowpack,
+        air_quality=merged.air_quality,
+        aurora=merged.aurora,
+        astronomy=merged.astronomy,
         mountain_pass=None,
     )
