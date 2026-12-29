@@ -200,9 +200,18 @@ The test suite runs offline against mocked transports and temporary SQLite/Git d
 uv run --offline --isolated --with-editable . --with pytest pytest -v
 ```
 
+## Related Projects
+
+- [blewett_weather](https://github.com/eiderman/blewett_weather) — Static web dashboard consuming WeatherStation JSON snapshots on GitHub Pages.
+- [weather_inky](https://github.com/eiderman/weather_inky) — Pimoroni Inky e-paper renderer for Raspberry Pi.
+
 ## Further Reading
 
 - Extending WeatherStation (source plugins & alert rules): [docs/EXTENDING.md](docs/EXTENDING.md)
 - Raspberry Pi deployment (local-only & Git publishing): [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md)
 - Live-API verification checklist: [VERIFICATION.md](VERIFICATION.md)
 - Forecast verification SQLite schema: [deploy/VERIFICATION_LOG.md](deploy/VERIFICATION_LOG.md)
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
