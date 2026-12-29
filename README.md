@@ -202,6 +202,7 @@ uv run --offline --isolated --with-editable . --with pytest pytest -v
 
 ## Further Reading
 
+- Extending WeatherStation (source plugins & alert rules): [docs/EXTENDING.md](docs/EXTENDING.md)
 - Raspberry Pi deployment (local-only & Git publishing): [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md)
 - Live-API verification checklist: [VERIFICATION.md](VERIFICATION.md)
 - Forecast verification SQLite schema: [deploy/VERIFICATION_LOG.md](deploy/VERIFICATION_LOG.md)
