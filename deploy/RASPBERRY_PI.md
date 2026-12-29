@@ -18,16 +18,16 @@ sudo apt-get update && sudo apt-get install -y git curl python3-venv
 curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.local/bin/env
 
-git clone https://github.com/eiderman/weather-feed.git ~/weatherstation
-cd ~/weatherstation
+git clone https://github.com/eiderman/weather-feed.git ~/weather-feed
+cd ~/weather-feed
 ```
 
 Running **multiple locations**? Symlink just the configs you want into a dedicated directory so `sites/example.json` doesn't hitch a ride:
 
 ```bash
 mkdir -p ~/weatherstation-data/sites
-ln -sf ~/weatherstation/sites/old_blewett_pass.json ~/weatherstation-data/sites/old_blewett_pass.json
-ln -sf ~/weatherstation/sites/seattle.json ~/weatherstation-data/sites/seattle.json
+ln -sf ~/weather-feed/sites/old_blewett_pass.json ~/weatherstation-data/sites/old_blewett_pass.json
+ln -sf ~/weather-feed/sites/seattle.json ~/weatherstation-data/sites/seattle.json
 ```
 
 ---
@@ -42,7 +42,7 @@ If the same Pi fetches the weather and draws it onto a Pimoroni Inky screen or s
 # Single site -> ~/weatherstation-data/weather.json
 ./deploy/install.sh \
   --local-only \
-  --config "$HOME/weatherstation/sites/seattle.json" \
+  --config "$HOME/weather-feed/sites/seattle.json" \
   --user-agent "(my-inky-pi, you@example.com)"
 
 # Multi-site -> ~/weatherstation-data/weather/<slug>.json + index.json
@@ -89,7 +89,7 @@ To feed static web or mobile clients without running a server, publish into a de
 ```bash
 # Single site -> ~/weather-pages/weather.json
 ./deploy/install.sh \
-  --config "$HOME/weatherstation/sites/old_blewett_pass.json" \
+  --config "$HOME/weather-feed/sites/old_blewett_pass.json" \
   --git-repo-dir "$HOME/weather-pages" \
   --user-agent "(my-weatherstation, you@example.com)" \
   --bootstrap-snotel
@@ -115,7 +115,7 @@ Handy `deploy/install.sh` flags (`--help` lists them all):
 ## 4. Smoke Test & Verify `systemd`
 
 ```bash
-cd ~/weatherstation
+cd ~/weather-feed
 set -a && source deploy/.env && set +a
 
 # Dry run (fetches live data without writing files or touching Git)
@@ -134,7 +134,7 @@ systemctl list-timers weatherstation-collect.timer
 When `WEATHERSTATION_PUBLISH__VERIFICATION_DB_PATH` is set in `deploy/.env`, every publish run quietly logs Open-Meteo and NWS forecasts alongside CWOP and SNOTEL ground truth in a local SQLite WAL file. It stays out of Git, and a broken disk write never blocks publishing. Check who has been lying less over the last 90 days:
 
 ```bash
-~/weatherstation/.venv/bin/weatherstation verify \
+~/weather-feed/.venv/bin/weatherstation verify \
   --db "$HOME/weatherstation-data/forecast_verification.sqlite" \
   --days 90
 ```
