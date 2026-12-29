@@ -84,7 +84,12 @@ class MySensorAdapter:
 
 - **Units:** Convert at the adapter boundary using `weatherstation_units` (`°C`, `m`, `mm`, `m/s`, `hPa`). Nothing downstream should guess whether a float is inches or millimeters.
 - **HTTP:** Use `request_with_retry()` and `per_attempt_timeout()` from [weatherstation/http.py](../weatherstation/http.py) so transient 429/5xx errors retry inside the per-source timeout budget.
-- **Standalone clients:** If a client is useful outside WeatherStation (like `weatherstation_nws`), keep it independent and wrap it in a thin adapter under `weatherstation/sources/`.
+- **Standalone vs. app-direct sources:** Only introduce a separate internal model layer when a module has independent reuse outside `WeatherSnapshot`:
+  - `weatherstation_nws/` — Standalone async NWS client; must not depend on `weatherstation.*` or speak `WeatherSnapshot` schema. Wrapped by `weatherstation/sources/nws/`.
+  - `weatherstation_units/` — Zero-dependency canonical metric units shared across packages.
+  - `weatherstation/sources/snotel/` — Keeps its own domain models and SQLite archive because the SNOTEL DB is shared with other consumers; `sources.snotel.update_db` defaults to `false` (read-only on collection) and can be enabled explicitly per site config (e.g., `sites/old_blewett_pass.json`) to keep the DB incrementally updated without overwhelming NRCS.
+  - `weatherstation/sources/astronomy/` — Keeps its own domain models (`swpc.py` async NOAA SWPC client and `events.py` solar-longitude meteor solver) because both are reusable domain libraries.
+  - `weatherstation/sources/open_meteo/` — App-direct: hardcodes this project's exact variable bundle and speaks canonical schema/observation models directly rather than maintaining a parallel model hierarchy.
 - **Offline tests:** Accept an optional `httpx.AsyncClient` (or inject via `SourceClients`) so unit tests run offline against `httpx.MockTransport`.
 
 ---

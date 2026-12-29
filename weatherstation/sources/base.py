@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, fields
 from datetime import datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ..config import WeatherStationConfig
 from ..formatting import SourceStatus
@@ -13,6 +14,7 @@ from ..schema import (
     AirQualitySection,
     AstronomySection,
     AuroraSection,
+    CwopStatus,
     DailyForecastItem,
     HourlyForecastItem,
     NWSAlertItem,
@@ -25,11 +27,8 @@ if TYPE_CHECKING:
     from weatherstation_nws import NWSClient
 
     from .astronomy.swpc import SWPCClient
-    from .nws.cwop import SurfaceObservation
     from .open_meteo.client import OpenMeteoClient
-    from .open_meteo.models import ForecastResponse
     from .snotel.client import AWDBClient
-    from .snotel.summary import SnotelSummary
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +53,73 @@ class SourceContext:
 
 
 @dataclass(frozen=True, slots=True)
+class CwopConditionsInput:
+    """Canonical metric CWOP/MADIS surface readings passed to current-conditions resolution."""
+
+    status: CwopStatus
+    observed_at_utc: str | None = None
+    temperature_c: float | None = None
+    precip_1h_mm: float | None = None
+    wind_speed_mps: float | None = None
+    wind_gust_mps: float | None = None
+    wind_direction_deg: float | None = None
+    wind_direction_cardinal: str | None = None
+    relative_humidity: float | None = None
+    dew_point_c: float | None = None
+    pressure_hpa: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SnotelConditionsInput:
+    """Canonical metric SNOTEL readings passed to current-conditions resolution."""
+
+    observed_at: datetime | None = None
+    observed_at_utc: str | None = None
+    temperature_c: float | None = None
+    snow_depth_m: float | None = None
+    precip_24h_mm: float | None = None
+    temp_min_c: float | None = None
+    temp_max_c: float | None = None
+    precip_today_mm: float | None = None
+    precip_yesterday_mm: float | None = None
+    water_year_precip_mm: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OpenMeteoConditionsInput:
+    """Canonical metric Open-Meteo current & daily-summary readings for conditions resolution."""
+
+    observed_at_utc: str | None = None
+    temperature_c: float | None = None
+    apparent_temperature_c: float | None = None
+    snow_depth_m: float | None = None
+    precipitation_mm: float | None = None
+    wind_speed_mps: float | None = None
+    wind_gusts_mps: float | None = None
+    wind_direction_deg: float | None = None
+    relative_humidity: float | None = None
+    dew_point_c: float | None = None
+    wet_bulb_temperature_c: float | None = None
+    freezing_level_height_m: float | None = None
+    cloud_cover: float | None = None
+    cloud_cover_low: float | None = None
+    cloud_cover_mid: float | None = None
+    cloud_cover_high: float | None = None
+    shortwave_radiation: float | None = None
+    direct_radiation: float | None = None
+    direct_normal_irradiance: float | None = None
+    uv_index: float | None = None
+    uv_index_clear_sky: float | None = None
+    weather_code: int | None = None
+    weather_description: str | None = None
+    yesterday_temp_min_c: float | None = None
+    yesterday_temp_max_c: float | None = None
+    yesterday_precip_mm: float | None = None
+    yesterday_date_utc: str | None = None
+    today_precip_mm: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class SourceContribution:
     """Plain data payload returned by a source adapter for snapshot assembly."""
 
@@ -69,9 +135,20 @@ class SourceContribution:
     astronomy: AstronomySection | None = None
     resolved_elevation_m: int | None = None
 
-    raw_open_meteo: ForecastResponse | None = None
-    raw_cwop: SurfaceObservation | None = None
-    raw_snotel: SnotelSummary | None = None
+    open_meteo_conditions: OpenMeteoConditionsInput | None = None
+    cwop_conditions: CwopConditionsInput | None = None
+    snotel_conditions: SnotelConditionsInput | None = None
+
+
+def merge_contributions(contributions: Sequence[SourceContribution]) -> SourceContribution:
+    """Merge non-None fields across adapter contributions (last non-None wins)."""
+    merged: dict[str, Any] = {}
+    for contrib in contributions:
+        for f in fields(SourceContribution):
+            val = getattr(contrib, f.name)
+            if val is not None:
+                merged[f.name] = val
+    return SourceContribution(**merged)
 
 
 @dataclass(frozen=True, slots=True)

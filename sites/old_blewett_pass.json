@@ -23,7 +23,8 @@
     },
     "snotel": {
       "triplet": "352:WA:SNTL",
-      "duration": "daily"
+      "duration": "daily",
+      "update_db": true
     },
     "astronomy": {
       "enabled": true,

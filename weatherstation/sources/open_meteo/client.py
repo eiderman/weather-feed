@@ -11,8 +11,9 @@ import httpx
 from weatherstation.http import request_with_retry
 from weatherstation_units import Length
 
+from ...schema import AirQualitySection
 from .exceptions import OpenMeteoAPIError
-from .models import AirQualityResponse, ForecastResponse
+from .models import OpenMeteoForecast, parse_air_quality_payload, parse_forecast_payload
 
 DEFAULT_FORECAST_BASE_URL = "https://api.open-meteo.com"
 DEFAULT_AIR_QUALITY_BASE_URL = "https://air-quality-api.open-meteo.com"
@@ -172,7 +173,7 @@ class OpenMeteoClient:
         models: str = "best_match",
         forecast_days: int = 7,
         past_days: int | None = None,
-    ) -> ForecastResponse:
+    ) -> OpenMeteoForecast:
         """Fetch elevation-adjusted current, hourly, and daily forecast data in canonical metric units."""
         if forecast_days < 1 or forecast_days > 16:
             raise ValueError("forecast_days must be between 1 and 16")
@@ -200,7 +201,7 @@ class OpenMeteoClient:
 
         payload = await self._request_json(f"{self.forecast_base_url}/v1/forecast", params=params)
         try:
-            return ForecastResponse.from_api(payload)
+            return parse_forecast_payload(payload)
         except (KeyError, TypeError, ValueError) as exc:
             raise OpenMeteoAPIError(f"Failed to parse Open-Meteo forecast payload: {exc}") from exc
 
@@ -211,7 +212,7 @@ class OpenMeteoClient:
         *,
         timezone: str = "auto",
         forecast_days: int = 3,
-    ) -> AirQualityResponse:
+    ) -> AirQualitySection:
         """Fetch current and hourly air quality / wildfire smoke metrics."""
         if forecast_days < 1 or forecast_days > 7:
             raise ValueError("forecast_days must be between 1 and 7")
@@ -230,6 +231,6 @@ class OpenMeteoClient:
             params=params,
         )
         try:
-            return AirQualityResponse.from_api(payload)
+            return parse_air_quality_payload(payload)
         except (KeyError, TypeError, ValueError) as exc:
             raise OpenMeteoAPIError(f"Failed to parse Open-Meteo air quality payload: {exc}") from exc

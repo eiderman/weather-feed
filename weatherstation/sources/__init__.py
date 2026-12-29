@@ -1,7 +1,18 @@
 """Data source adapters and uniform collection contract for WeatherStation."""
 
 from .astronomy.adapter import AstronomySourceAdapter
-from .base import SourceAdapter, SourceClients, SourceContext, SourceContribution, SourceResult, run_source
+from .base import (
+    CwopConditionsInput,
+    OpenMeteoConditionsInput,
+    SnotelConditionsInput,
+    SourceAdapter,
+    SourceClients,
+    SourceContext,
+    SourceContribution,
+    SourceResult,
+    merge_contributions,
+    run_source,
+)
 from .nws.adapter import CWOPSourceAdapter, NWSSourceAdapter
 from .open_meteo.adapter import OpenMeteoSourceAdapter
 from .snotel.adapter import SnotelSourceAdapter
@@ -21,8 +32,11 @@ def default_adapters() -> tuple[SourceAdapter, ...]:
 __all__ = [
     "AstronomySourceAdapter",
     "CWOPSourceAdapter",
+    "CwopConditionsInput",
     "NWSSourceAdapter",
+    "OpenMeteoConditionsInput",
     "OpenMeteoSourceAdapter",
+    "SnotelConditionsInput",
     "SnotelSourceAdapter",
     "SourceAdapter",
     "SourceClients",
@@ -30,5 +44,6 @@ __all__ = [
     "SourceContribution",
     "SourceResult",
     "default_adapters",
+    "merge_contributions",
     "run_source",
 ]

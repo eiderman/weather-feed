@@ -19,6 +19,7 @@ from .publish import (
     LOCK_EXIT_CODE,
     PublishLockError,
     build_directory_manifest,
+    degraded_sources,
     load_previous_snapshot,
     run_publish,
     run_publish_many,
@@ -162,12 +163,7 @@ def _cmd_collect(args: argparse.Namespace) -> int:
             for cfg, snap in zip(configs, snapshots):
                 out_file = target_dir / f"{cfg.site.slug}.json"
                 atomic_write_text(out_file, to_deterministic_json(snap))
-                degraded = tuple(
-                    name
-                    for name, st in sorted(snap.source_status.items())
-                    if st.status not in {"ok", "disabled"}
-                )
-                entries.append((cfg, snap, out_file.name, degraded))
+                entries.append((cfg, snap, out_file.name, degraded_sources(snap)))
                 print(f"Wrote {out_file}")
             run_ts = max(snap.meta.generated_at_utc for snap in snapshots)
             manifest_path = target_dir / "index.json"
@@ -258,7 +254,7 @@ def _cmd_snotel_sync(args: argparse.Namespace) -> int:
         triplet = args.triplet or snotel_cfg.triplet
         db_path = args.db or snotel_cfg.db_path
         duration = (args.duration or snotel_cfg.duration).upper()
-        user_agent = cfg.sources.nws.user_agent or "weatherstation-snotel"
+        user_agent = cfg.sources.effective_user_agent or "weatherstation-snotel"
         if not triplet:
             continue
         if db_path is None:

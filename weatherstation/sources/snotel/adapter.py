@@ -14,7 +14,7 @@ from ...schema import (
     SnotelDurationName,
     SnowpackSection,
 )
-from ..base import SourceContext, SourceContribution, SourceResult
+from ..base import SnotelConditionsInput, SourceContext, SourceContribution, SourceResult
 from .client import AWDBClient, Duration
 from .store import SnotelSQLiteStore
 from .summary import (
@@ -158,6 +158,21 @@ def merge_snotel_summaries(
     )
 
 
+def _to_snotel_conditions(summary: SnotelSummary) -> SnotelConditionsInput:
+    return SnotelConditionsInput(
+        observed_at=summary.observed_at,
+        observed_at_utc=to_utc_iso(summary.observed_at),
+        temperature_c=summary.tobs.c if summary.tobs is not None else None,
+        snow_depth_m=summary.snwd.m if summary.snwd is not None else None,
+        precip_24h_mm=summary.deltas.prec_24h.mm if summary.deltas.prec_24h is not None else None,
+        temp_min_c=summary.tmin.c if summary.tmin is not None else None,
+        temp_max_c=summary.tmax.c if summary.tmax is not None else None,
+        precip_today_mm=summary.precip_today.mm if summary.precip_today is not None else None,
+        precip_yesterday_mm=summary.precip_yesterday.mm if summary.precip_yesterday is not None else None,
+        water_year_precip_mm=summary.water_year_precip.mm if summary.water_year_precip is not None else None,
+    )
+
+
 class SnotelSourceAdapter:
     """Adapter fetching cleaned live hourly SNOTEL + daily/SQLite historical context."""
 
@@ -172,7 +187,7 @@ class SnotelSourceAdapter:
         assert station_triplet is not None
 
         timeout = ctx.config.sources.timeout_seconds
-        user_agent = (ctx.config.sources.nws.user_agent or "weatherstation-snotel").strip()
+        user_agent = (ctx.config.sources.effective_user_agent or "weatherstation-snotel").strip()
         db_duration_enum = Duration.HOURLY if snotel_cfg.duration == "hourly" else Duration.DAILY
 
         async def _fetch_live_hourly(client: AWDBClient) -> SnotelSummary:
@@ -302,7 +317,7 @@ class SnotelSourceAdapter:
                     ),
                     contribution=SourceContribution(
                         snowpack=convert_snowpack(merged),
-                        raw_snotel=merged,
+                        snotel_conditions=_to_snotel_conditions(merged),
                     ),
                 )
 

@@ -6,9 +6,25 @@ from weatherstation_nws import NWSClient
 
 from ...formatting import SourceStatus, StatusLevel, to_utc_iso
 from ...http import per_attempt_timeout
-from ..base import SourceContext, SourceContribution, SourceResult
-from .cwop import fetch_cwop_observation
+from ..base import CwopConditionsInput, SourceContext, SourceContribution, SourceResult
+from .cwop import SurfaceObservation, fetch_cwop_observation
 from .fusion import fetch_nws_fusion
+
+
+def _to_cwop_conditions(obs: SurfaceObservation) -> CwopConditionsInput:
+    return CwopConditionsInput(
+        status=obs.status,
+        observed_at_utc=to_utc_iso(obs.observed_at),
+        temperature_c=obs.temperature.c if obs.temperature is not None else None,
+        precip_1h_mm=obs.precip_1h.mm if obs.precip_1h is not None else None,
+        wind_speed_mps=obs.wind_speed.mps if obs.wind_speed is not None else None,
+        wind_gust_mps=obs.wind_gust.mps if obs.wind_gust is not None else None,
+        wind_direction_deg=obs.wind_direction,
+        wind_direction_cardinal=obs.wind_direction_cardinal,
+        relative_humidity=obs.relative_humidity,
+        dew_point_c=obs.dewpoint.c if obs.dewpoint is not None else None,
+        pressure_hpa=obs.pressure.hpa if obs.pressure is not None else None,
+    )
 
 
 class NWSSourceAdapter:
@@ -21,13 +37,14 @@ class NWSSourceAdapter:
 
     async def fetch(self, ctx: SourceContext) -> SourceResult:
         nws_cfg = ctx.config.sources.nws
-        if ctx.clients.nws is None and not nws_cfg.user_agent:
+        user_agent = nws_cfg.user_agent or ctx.config.sources.user_agent
+        if ctx.clients.nws is None and not user_agent:
             return SourceResult(
                 name=self.name,
                 status=SourceStatus(
                     status="disabled",
                     fetched_at_utc=ctx.generated_at_utc,
-                    error="sources.nws.user_agent is not configured",
+                    error="sources.user_agent (or sources.nws.user_agent) is not configured",
                 ),
             )
 
@@ -70,9 +87,9 @@ class NWSSourceAdapter:
         if ctx.clients.nws is not None:
             return await _run(ctx.clients.nws)
 
-        assert nws_cfg.user_agent is not None
+        assert user_agent is not None
         timeout = per_attempt_timeout(ctx.config.sources.timeout_seconds)
-        async with NWSClient(nws_cfg.user_agent, timeout=timeout) as owned:
+        async with NWSClient(user_agent, timeout=timeout) as owned:
             return await _run(owned)
 
     def carryover(
@@ -115,14 +132,14 @@ class CWOPSourceAdapter:
         station_id = cwop_cfg.effective_station_id
         assert station_id is not None
 
-        user_agent = ctx.config.sources.nws.user_agent
+        user_agent = ctx.config.sources.effective_user_agent
         if ctx.clients.nws is None and not user_agent:
             return SourceResult(
                 name=self.name,
                 status=SourceStatus(
                     status="disabled",
                     fetched_at_utc=ctx.generated_at_utc,
-                    error="sources.nws.user_agent is not configured",
+                    error="sources.user_agent (or sources.nws.user_agent) is not configured",
                 ),
             )
 
@@ -144,7 +161,7 @@ class CWOPSourceAdapter:
                     data_timestamp_utc=to_utc_iso(obs.observed_at),
                     error=obs.detail,
                 ),
-                contribution=SourceContribution(raw_cwop=obs),
+                contribution=SourceContribution(cwop_conditions=_to_cwop_conditions(obs)),
             )
 
         if ctx.clients.nws is not None:
