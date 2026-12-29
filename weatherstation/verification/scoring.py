@@ -60,6 +60,7 @@ def compute_scores(
     metric: str | None = None,
     source: str | None = None,
     obs_source: str | None = None,
+    site_id: str | None = None,
     match_tolerance_minutes: int = 30,
 ) -> list[VerificationScore]:
     """Join archived forecasts against ground-truth observations and compute bias & MAE."""
@@ -69,6 +70,7 @@ def compute_scores(
         metric=metric,
         source=source,
         obs_source=obs_source,
+        site_id=site_id,
         match_tolerance_minutes=match_tolerance_minutes,
     )
     if not forecast_rows or not obs_rows:

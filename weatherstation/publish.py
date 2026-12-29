@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import fcntl
 import json
 import logging
 import os
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +18,7 @@ from typing import Any
 from .aggregator import build_weather_snapshot
 from .config import WeatherStationConfig
 from .formatting import atomic_write_text, parse_utc, to_deterministic_json
-from .schema import WeatherSnapshot
+from .schema import SCHEMA_VERSION, WeatherSnapshot
 from .sources import SourceClients
 from .verification import log_snapshot_to_db
 
@@ -36,7 +37,7 @@ class GitPublishError(RuntimeError):
 
 @dataclass(frozen=True)
 class PublishResult:
-    """Outcome of a single publish run."""
+    """Outcome of a single-site publish run."""
 
     output_path: Path
     generated_at_utc: str
@@ -49,6 +50,23 @@ class PublishResult:
     dry_run: bool
     degraded_sources: tuple[str, ...]
     verification_logged: bool = False
+    site_id: str | None = None
+
+
+@dataclass(frozen=True)
+class MultiPublishResult:
+    """Outcome of a multi-site directory publish run (including `index.json` manifest)."""
+
+    output_dir: Path
+    manifest_path: Path
+    generated_at_utc: str
+    site_results: tuple[PublishResult, ...]
+    wrote_manifest: bool
+    committed: bool
+    commit_sha: str | None
+    pushed: bool
+    rebased_on_push: bool
+    dry_run: bool
 
 
 def load_previous_snapshot(path: str | Path | None) -> WeatherSnapshot | None:
@@ -179,34 +197,45 @@ def _is_non_fast_forward(stderr: str) -> bool:
 def publish_to_git(
     *,
     repo_dir: Path,
-    output_path: Path,
+    output_path: Path | None = None,
+    output_paths: Sequence[Path] | None = None,
     commit_message: str,
     remote: str = "origin",
     branch: str = "main",
     push: bool = False,
 ) -> tuple[bool, str | None, bool, bool]:
-    """Stage and commit only `output_path` in `repo_dir`, optionally pushing with rebase retry."""
+    """Stage and commit only the specified output path(s) in `repo_dir`, optionally pushing with rebase retry."""
     resolved_repo = repo_dir.resolve()
-    resolved_output = output_path.resolve()
-    try:
-        rel_path = resolved_output.relative_to(resolved_repo)
-    except ValueError as exc:
-        raise GitPublishError(
-            f"Output path {resolved_output} is not inside git repo {resolved_repo}"
-        ) from exc
+    targets: list[Path] = []
+    if output_path is not None:
+        targets.append(output_path)
+    if output_paths is not None:
+        targets.extend(output_paths)
+    if not targets:
+        raise ValueError("publish_to_git requires output_path or output_paths")
 
-    rel_str = rel_path.as_posix()
-    _run_git(resolved_repo, ["add", "--", rel_str])
+    rel_paths: list[str] = []
+    for target in targets:
+        resolved_target = target.resolve()
+        try:
+            rel_paths.append(resolved_target.relative_to(resolved_repo).as_posix())
+        except ValueError as exc:
+            raise GitPublishError(
+                f"Output path {resolved_target} is not inside git repo {resolved_repo}"
+            ) from exc
 
-    diff_check = _run_git(resolved_repo, ["diff", "--cached", "--quiet", "--", rel_str], check=False)
+    rel_paths = sorted(set(rel_paths))
+    _run_git(resolved_repo, ["add", "--", *rel_paths])
+
+    diff_check = _run_git(resolved_repo, ["diff", "--cached", "--quiet", "--", *rel_paths], check=False)
     if diff_check.returncode == 0:
-        logger.info("No git diff for %s; skipping commit.", rel_str)
+        logger.info("No git diff for %s; skipping commit.", ", ".join(rel_paths))
         return False, None, False, False
     if diff_check.returncode not in (0, 1):
         detail = (diff_check.stderr or diff_check.stdout).strip()
         raise GitPublishError(f"git diff --cached failed: {detail}")
 
-    _run_git(resolved_repo, ["commit", "--only", "-m", commit_message, "--", rel_str])
+    _run_git(resolved_repo, ["commit", "--only", "-m", commit_message, "--", *rel_paths])
     commit_sha = _run_git(resolved_repo, ["rev-parse", "HEAD"]).stdout.strip()
 
     if not push:
@@ -286,7 +315,7 @@ async def run_publish(
         verification_logged = False
         if not dry_run and pub.verification_db_path is not None:
             try:
-                counts = log_snapshot_to_db(pub.verification_db_path, snapshot)
+                counts = log_snapshot_to_db(pub.verification_db_path, snapshot, site_id=config.site.slug)
                 verification_logged = True
                 logger.info(
                     "Logged verification records to %s (+%d forecasts, +%d observations).",
@@ -376,4 +405,186 @@ async def run_publish(
             dry_run=False,
             degraded_sources=degraded,
             verification_logged=verification_logged,
+            site_id=config.site.slug,
+        )
+
+
+def build_directory_manifest(
+    entries: Sequence[tuple[WeatherStationConfig, WeatherSnapshot, str, tuple[str, ...]]],
+    *,
+    generated_at_utc: str,
+) -> dict[str, Any]:
+    """Build deterministic `index.json` manifest listing all site snapshots in an output directory."""
+    sites_payload = [
+        {
+            "id": cfg.site.slug,
+            "name": snap.location.name,
+            "file": filename,
+            "latitude": snap.location.latitude,
+            "longitude": snap.location.longitude,
+            "elevation": snap.location.elevation,
+            "timezone": snap.location.timezone,
+            "generated_at_utc": snap.meta.generated_at_utc,
+            "degraded_sources": list(degraded),
+        }
+        for cfg, snap, filename, degraded in sorted(entries, key=lambda item: item[0].site.slug)
+    ]
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generated_at_utc": generated_at_utc,
+        "sites": sites_payload,
+    }
+
+
+async def run_publish_many(
+    configs: Sequence[WeatherStationConfig],
+    *,
+    output_dir: Path | None = None,
+    dry_run: bool = False,
+    clients: SourceClients | None = None,
+    snapshot_builder: Callable[..., Any] | None = None,
+) -> MultiPublishResult:
+    """Collect and publish multiple sites into `<output_dir>/<slug>.json` + `<output_dir>/index.json`."""
+    if not configs:
+        raise ValueError("run_publish_many requires at least one WeatherStationConfig")
+
+    primary_pub = configs[0].publish
+    target_dir = output_dir or primary_pub.output_dir or Path("data/weather")
+    manifest_path = target_dir / "index.json"
+    resolved_lock = primary_pub.lock_file or target_dir / ".weatherstation.lock"
+
+    async def _collect_one(cfg: WeatherStationConfig) -> tuple[WeatherStationConfig, Path, WeatherSnapshot]:
+        site_out = target_dir / f"{cfg.site.slug}.json"
+        previous_snapshot = (
+            load_previous_snapshot(site_out)
+            if cfg.publish.use_existing_as_previous and site_out.exists()
+            else None
+        )
+        builder = snapshot_builder or build_weather_snapshot
+        if snapshot_builder is not None:
+            snap: WeatherSnapshot = await builder(cfg, previous_snapshot=previous_snapshot)
+        else:
+            snap = await builder(cfg, previous_snapshot=previous_snapshot, clients=clients)
+        return cfg, site_out, snap
+
+    with acquire_process_lock(resolved_lock):
+        collected = await asyncio.gather(*(_collect_one(cfg) for cfg in configs))
+
+        site_results: list[PublishResult] = []
+        manifest_entries: list[tuple[WeatherStationConfig, WeatherSnapshot, str, tuple[str, ...]]] = []
+        written_paths: list[Path] = []
+        all_degraded: list[str] = []
+
+        for cfg, site_out, snapshot in collected:
+            serialized = to_deterministic_json(snapshot)
+            generated_at = snapshot.meta.generated_at_utc
+            degraded = _degraded_sources(snapshot)
+            if degraded:
+                all_degraded.append(f"{cfg.site.slug}:{'+'.join(degraded)}")
+                logger.warning(
+                    "Snapshot %s (%s) has degraded/offline sources: %s",
+                    cfg.site.slug,
+                    generated_at,
+                    ", ".join(degraded),
+                )
+
+            verification_logged = False
+            if not dry_run and cfg.publish.verification_db_path is not None:
+                try:
+                    counts = log_snapshot_to_db(
+                        cfg.publish.verification_db_path, snapshot, site_id=cfg.site.slug
+                    )
+                    verification_logged = True
+                    logger.info(
+                        "Logged verification records for %s (+%d forecasts, +%d observations).",
+                        cfg.site.slug,
+                        counts.forecasts_inserted,
+                        counts.observations_inserted,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Verification logging for %s failed; continuing publish.", cfg.site.slug
+                    )
+
+            manifest_entries.append((cfg, snapshot, site_out.name, degraded))
+
+            if cfg.publish.skip_if_unchanged and site_out.exists():
+                existing_text = site_out.read_text(encoding="utf-8")
+                if snapshots_substantively_equal(existing_text, serialized) and not _heartbeat_elapsed(
+                    existing_text, generated_at, cfg.publish.heartbeat_minutes
+                ):
+                    site_results.append(
+                        PublishResult(
+                            output_path=site_out,
+                            generated_at_utc=generated_at,
+                            wrote_file=False,
+                            skipped_unchanged=True,
+                            committed=False,
+                            commit_sha=None,
+                            pushed=False,
+                            rebased_on_push=False,
+                            dry_run=dry_run,
+                            degraded_sources=degraded,
+                            verification_logged=verification_logged,
+                            site_id=cfg.site.slug,
+                        )
+                    )
+                    continue
+
+            if not dry_run:
+                atomic_write_text(site_out, serialized)
+                written_paths.append(site_out)
+
+            site_results.append(
+                PublishResult(
+                    output_path=site_out,
+                    generated_at_utc=generated_at,
+                    wrote_file=not dry_run,
+                    skipped_unchanged=False,
+                    committed=False,
+                    commit_sha=None,
+                    pushed=False,
+                    rebased_on_push=False,
+                    dry_run=dry_run,
+                    degraded_sources=degraded,
+                    verification_logged=verification_logged,
+                    site_id=cfg.site.slug,
+                )
+            )
+
+        run_generated_at = max(r.generated_at_utc for r in site_results)
+        wrote_manifest = False
+        if not dry_run and (written_paths or not manifest_path.exists()):
+            manifest = build_directory_manifest(manifest_entries, generated_at_utc=run_generated_at)
+            atomic_write_text(manifest_path, to_deterministic_json(manifest))
+            written_paths.append(manifest_path)
+            wrote_manifest = True
+
+        committed = False
+        commit_sha: str | None = None
+        pushed = False
+        rebased = False
+        if not dry_run and written_paths and primary_pub.git.repo_dir is not None:
+            suffix = f"; degraded: {','.join(all_degraded)}" if all_degraded else ""
+            commit_msg = f"Update weather snapshots ({len(configs)} sites, {run_generated_at}{suffix})"
+            committed, commit_sha, pushed, rebased = publish_to_git(
+                repo_dir=primary_pub.git.repo_dir,
+                output_paths=written_paths,
+                commit_message=commit_msg,
+                remote=primary_pub.git.remote,
+                branch=primary_pub.git.branch,
+                push=primary_pub.git.push,
+            )
+
+        return MultiPublishResult(
+            output_dir=target_dir,
+            manifest_path=manifest_path,
+            generated_at_utc=run_generated_at,
+            site_results=tuple(site_results),
+            wrote_manifest=wrote_manifest,
+            committed=committed,
+            commit_sha=commit_sha,
+            pushed=pushed,
+            rebased_on_push=rebased,
+            dry_run=dry_run,
         )

@@ -20,6 +20,7 @@ from weatherstation.publish import (
     PublishLockError,
     acquire_process_lock,
     run_publish,
+    run_publish_many,
     snapshots_substantively_equal,
 )
 from weatherstation.schema import (
@@ -455,3 +456,63 @@ def test_snapshots_substantively_equal_ignores_only_fetch_timestamps() -> None:
     )
     assert snapshots_substantively_equal(a, b) is True
     assert snapshots_substantively_equal(a, c) is False
+
+
+def test_run_publish_many_local_only_and_git_manifest(tmp_path: Path) -> None:
+    # 1. Local-only mode (Inky Pi): no Git repo, writes <slug>.json + index.json
+    local_dir = tmp_path / "local_weather"
+    cfg_a = WeatherStationConfig(
+        site=SiteConfig(id="old_blewett_pass", name="Old Blewett Pass", latitude=47.35, longitude=-120.68, timezone="America/Los_Angeles"),
+        publish=PublishConfig(output_dir=local_dir),
+    )
+    cfg_b = WeatherStationConfig(
+        site=SiteConfig(id="seattle", name="Downtown Seattle", latitude=47.6062, longitude=-122.3321, timezone="America/Los_Angeles"),
+        publish=PublishConfig(output_dir=local_dir),
+    )
+
+    async def _builder(cfg: WeatherStationConfig, **kwargs: Any) -> WeatherSnapshot:
+        snap = _make_snapshot(generated_at_utc="2026-12-28T18:00:00Z")
+        return snap.model_copy(
+            update={
+                "location": snap.location.model_copy(
+                    update={
+                        "name": cfg.site.name,
+                        "latitude": cfg.site.latitude,
+                        "longitude": cfg.site.longitude,
+                    }
+                )
+            }
+        )
+
+    local_res = asyncio.run(run_publish_many([cfg_a, cfg_b], snapshot_builder=_builder))
+    assert local_res.committed is False
+    assert local_res.pushed is False
+    assert local_res.wrote_manifest is True
+    assert (local_dir / "old_blewett_pass.json").exists()
+    assert (local_dir / "seattle.json").exists()
+    manifest = json.loads((local_dir / "index.json").read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == "1.0"
+    assert [s["id"] for s in manifest["sites"]] == ["old_blewett_pass", "seattle"]
+    assert [s["file"] for s in manifest["sites"]] == ["old_blewett_pass.json", "seattle.json"]
+
+    # 2. Git mode: stages all updated site files + index.json in one commit & pushes
+    remote_dir, work_dir = _init_git_repos(tmp_path)
+    git_out_dir = work_dir / "weather"
+    git_cfg_a = cfg_a.model_copy(
+        update={"publish": PublishConfig(output_dir=git_out_dir, git=GitPublishConfig(repo_dir=work_dir, push=True))}
+    )
+    git_cfg_b = cfg_b.model_copy(
+        update={"publish": PublishConfig(output_dir=git_out_dir, git=GitPublishConfig(repo_dir=work_dir, push=True))}
+    )
+
+    git_res = asyncio.run(run_publish_many([git_cfg_a, git_cfg_b], snapshot_builder=_builder))
+    assert git_res.committed is True
+    assert git_res.pushed is True
+    assert git_res.commit_sha is not None
+    committed_files = sorted(_git(work_dir, "show", "--pretty=", "--name-only", git_res.commit_sha).splitlines())
+    assert committed_files == [
+        "weather/index.json",
+        "weather/old_blewett_pass.json",
+        "weather/seattle.json",
+    ]
+    assert _git(remote_dir, "rev-parse", "refs/heads/main") == git_res.commit_sha

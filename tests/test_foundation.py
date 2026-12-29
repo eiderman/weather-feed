@@ -35,7 +35,7 @@ def test_config_requires_explicit_site_and_rejects_typos() -> None:
     assert cfg.site.name == "Chamonix"
     assert cfg.site.elevation is None
     assert cfg.sources.open_meteo.enabled is True
-    assert cfg.sources.nws.enabled is False
+    assert cfg.sources.nws.is_enabled is False
     assert cfg.sources.cwop.enabled is False
     assert cfg.sources.snotel.enabled is False
     assert cfg.publish.cadence_minutes == 60
@@ -176,6 +176,36 @@ def test_legacy_config_and_env_migration(tmp_path: Path) -> None:
     assert reloaded.site.name == "Old Blewett Pass"
     assert reloaded.sources.nws.user_agent == "(old-blewett, me@example.com)"
     assert reloaded.sources.snotel.db_path == Path("/data/snotel.sqlite")
+
+
+def test_load_configs_from_dir_applies_shared_env_and_rejects_duplicate_slugs(tmp_path: Path) -> None:
+    from weatherstation import load_configs_from_dir
+
+    (tmp_path / "alpha.json").write_text(
+        json.dumps({"site": {"name": "Alpha Peak", "latitude": 47.0, "longitude": -120.0, "timezone": "UTC"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "beta.json").write_text(
+        json.dumps({"site": {"id": "custom_beta", "name": "Beta", "latitude": 46.0, "longitude": -121.0, "timezone": "UTC"}}),
+        encoding="utf-8",
+    )
+    (tmp_path / "index.json").write_text('{"ignored": true}\n', encoding="utf-8")
+    (tmp_path / ".hidden.json").write_text('{"ignored": true}\n', encoding="utf-8")
+
+    configs = load_configs_from_dir(
+        tmp_path,
+        env={"WEATHERSTATION_SOURCES__NWS__USER_AGENT": "(shared-app, dev@example.com)"},
+    )
+    assert [c.site.slug for c in configs] == ["alpha", "custom_beta"]
+    assert all(c.sources.nws.user_agent == "(shared-app, dev@example.com)" for c in configs)
+
+    # Duplicate slug fails cleanly
+    (tmp_path / "dup.json").write_text(
+        json.dumps({"site": {"id": "alpha", "name": "Dup", "latitude": 45.0, "longitude": -122.0, "timezone": "UTC"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate site id"):
+        load_configs_from_dir(tmp_path, env={})
 
 
 def test_to_utc_iso_handles_dst_and_formats() -> None:

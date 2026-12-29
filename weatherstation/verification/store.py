@@ -544,7 +544,8 @@ class VerificationLogStore:
                     source TEXT NOT NULL,
                     metric TEXT NOT NULL,
                     value REAL NOT NULL,
-                    unit TEXT NOT NULL
+                    unit TEXT NOT NULL,
+                    site_id TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS observation_records (
@@ -552,12 +553,17 @@ class VerificationLogStore:
                     source TEXT NOT NULL,
                     metric TEXT NOT NULL,
                     value REAL NOT NULL,
-                    unit TEXT NOT NULL
+                    unit TEXT NOT NULL,
+                    site_id TEXT NOT NULL DEFAULT ''
                 );
                 """
             )
+            for table in ("forecast_records", "observation_records"):
+                cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if "site_id" not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN site_id TEXT NOT NULL DEFAULT ''")
 
-    def record_forecasts(self, records: Sequence[ForecastRecord]) -> int:
+    def record_forecasts(self, records: Sequence[ForecastRecord], *, site_id: str = "") -> int:
         self.init_schema()
         if not records:
             return 0
@@ -566,17 +572,17 @@ class VerificationLogStore:
             conn.executemany(
                 """
                 INSERT INTO forecast_records (
-                    issued_at_utc, valid_time_utc, lead_hours, source, metric, value, unit
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    issued_at_utc, valid_time_utc, lead_hours, source, metric, value, unit, site_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
-                    (r.issued_at_utc, r.valid_time_utc, r.lead_hours, r.source, r.metric, r.value, r.unit)
+                    (r.issued_at_utc, r.valid_time_utc, r.lead_hours, r.source, r.metric, r.value, r.unit, site_id)
                     for r in records
                 ],
             )
             return conn.total_changes - before
 
-    def record_observations(self, records: Sequence[ObservationRecord]) -> int:
+    def record_observations(self, records: Sequence[ObservationRecord], *, site_id: str = "") -> int:
         self.init_schema()
         if not records:
             return 0
@@ -585,15 +591,16 @@ class VerificationLogStore:
             conn.executemany(
                 """
                 INSERT INTO observation_records (
-                    observed_at_utc, source, metric, value, unit
-                ) VALUES (?, ?, ?, ?, ?)
+                    observed_at_utc, source, metric, value, unit, site_id
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                [(r.observed_at_utc, r.source, r.metric, r.value, r.unit) for r in records],
+                [(r.observed_at_utc, r.source, r.metric, r.value, r.unit, site_id) for r in records],
             )
             return conn.total_changes - before
 
-    def log_snapshot(self, snapshot: WeatherSnapshot) -> VerificationCounts:
+    def log_snapshot(self, snapshot: WeatherSnapshot, *, site_id: str | None = None) -> VerificationCounts:
         """Extract and append forecast + observation records from a WeatherSnapshot."""
+        resolved_site = site_id if site_id is not None else snapshot.location.name
         forecasts = extract_forecast_records(snapshot)
         observations = extract_observation_records(snapshot)
         self.init_schema()
@@ -603,11 +610,20 @@ class VerificationLogStore:
                 conn.executemany(
                     """
                     INSERT INTO forecast_records (
-                        issued_at_utc, valid_time_utc, lead_hours, source, metric, value, unit
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        issued_at_utc, valid_time_utc, lead_hours, source, metric, value, unit, site_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
-                        (r.issued_at_utc, r.valid_time_utc, r.lead_hours, r.source, r.metric, r.value, r.unit)
+                        (
+                            r.issued_at_utc,
+                            r.valid_time_utc,
+                            r.lead_hours,
+                            r.source,
+                            r.metric,
+                            r.value,
+                            r.unit,
+                            resolved_site,
+                        )
                         for r in forecasts
                     ],
                 )
@@ -618,10 +634,13 @@ class VerificationLogStore:
                 conn.executemany(
                     """
                     INSERT INTO observation_records (
-                        observed_at_utc, source, metric, value, unit
-                    ) VALUES (?, ?, ?, ?, ?)
+                        observed_at_utc, source, metric, value, unit, site_id
+                    ) VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    [(r.observed_at_utc, r.source, r.metric, r.value, r.unit) for r in observations],
+                    [
+                        (r.observed_at_utc, r.source, r.metric, r.value, r.unit, resolved_site)
+                        for r in observations
+                    ],
                 )
             observations_inserted = conn.total_changes - before_o
 
@@ -638,6 +657,7 @@ class VerificationLogStore:
         metric: str | None = None,
         source: str | None = None,
         obs_source: str | None = None,
+        site_id: str | None = None,
         match_tolerance_minutes: int = 30,
     ) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
         """Read raw forecast and observation rows matching optional filters."""
@@ -659,6 +679,9 @@ class VerificationLogStore:
             if source is not None:
                 f_clauses.append("source = ?")
                 f_params.append(source)
+            if site_id is not None:
+                f_clauses.append("site_id = ?")
+                f_params.append(site_id)
             f_where = f"WHERE {' AND '.join(f_clauses)}" if f_clauses else ""
             forecast_rows = conn.execute(
                 f"""
@@ -684,6 +707,9 @@ class VerificationLogStore:
             if obs_source is not None:
                 o_clauses.append("source = ?")
                 o_params.append(obs_source)
+            if site_id is not None:
+                o_clauses.append("site_id = ?")
+                o_params.append(site_id)
             o_where = f"WHERE {' AND '.join(o_clauses)}" if o_clauses else ""
             obs_rows = conn.execute(
                 f"""
@@ -704,6 +730,7 @@ class VerificationLogStore:
         metric: str | None = None,
         source: str | None = None,
         obs_source: str | None = None,
+        site_id: str | None = None,
         match_tolerance_minutes: int = 30,
     ):
         """Join forecasts against observations and return bias & MAE scores."""
@@ -716,10 +743,16 @@ class VerificationLogStore:
             metric=metric,
             source=source,
             obs_source=obs_source,
+            site_id=site_id,
             match_tolerance_minutes=match_tolerance_minutes,
         )
 
 
-def log_snapshot_to_db(db_path: str | Path, snapshot: WeatherSnapshot) -> VerificationCounts:
+def log_snapshot_to_db(
+    db_path: str | Path,
+    snapshot: WeatherSnapshot,
+    *,
+    site_id: str | None = None,
+) -> VerificationCounts:
     """Convenience helper to log a WeatherSnapshot into the SQLite verification archive."""
-    return VerificationLogStore(db_path).log_snapshot(snapshot)
+    return VerificationLogStore(db_path).log_snapshot(snapshot, site_id=site_id)

@@ -17,7 +17,7 @@ class NWSSourceAdapter:
     name = "nws"
 
     def is_enabled(self, ctx: SourceContext) -> bool:
-        return ctx.config.sources.nws.enabled
+        return ctx.config.sources.nws.is_enabled
 
     async def fetch(self, ctx: SourceContext) -> SourceResult:
         nws_cfg = ctx.config.sources.nws
@@ -32,10 +32,23 @@ class NWSSourceAdapter:
             )
 
         async def _run(client: NWSClient) -> SourceResult:
+            alert_zones = nws_cfg.alert_zones
+            snow_zones = nws_cfg.snow_zones
+            if not alert_zones and not snow_zones:
+                point = await client.get_point(ctx.config.site.latitude, ctx.config.site.longitude)
+                zone_id = point.forecast_zone_id
+                if not zone_id:
+                    raise ValueError(
+                        f"NWS /points/{ctx.config.site.latitude},{ctx.config.site.longitude} "
+                        "did not return a forecastZone"
+                    )
+                alert_zones = (zone_id,)
+                snow_zones = (zone_id,)
+
             fusion = await fetch_nws_fusion(
                 client,
-                alert_zones=nws_cfg.alert_zones,
-                snow_zones=nws_cfg.snow_zones,
+                alert_zones=alert_zones,
+                snow_zones=snow_zones,
                 snow_level_threshold_m=float(nws_cfg.snow_level_threshold_m),
                 now=ctx.now_utc,
             )
@@ -49,6 +62,8 @@ class NWSSourceAdapter:
                 contribution=SourceContribution(
                     nws_alerts=list(fusion.alerts),
                     nws_zones=dict(fusion.zone_forecasts),
+                    resolved_nws_alert_zones=list(alert_zones),
+                    resolved_nws_snow_zones=list(snow_zones),
                 ),
             )
 
