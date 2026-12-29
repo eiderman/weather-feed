@@ -18,6 +18,7 @@ venv/
 *.sqlite-wal
 *.db
 weather_snapshot.json
+.env
 deploy/.env
 
 # OS / editor
