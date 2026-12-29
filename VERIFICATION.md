@@ -1,19 +1,18 @@
-# Verification Instructions
+# Verification Checklist
 
-Use this checklist in a clean session to verify the WeatherStation aggregator, multi-site publisher, synthetic alerts engine, and standalone NWS client.
+A short, repeatable pass to confirm WeatherStation's offline suite, live API adapters, multi-site publisher, and standalone NWS client still behave.
 
-## 1. Unit Tests & JSON Schema Drift Check (Offline)
+## 1. Offline Unit Tests & Schema Drift
 
 ```bash
 uv run --offline --isolated --with-editable . --with pytest pytest -v
 ```
 
-Expected:
-- All tests pass (including `tests/test_alerts.py`, `tests/test_aggregator.py::test_checked_in_json_schema_matches_model`, `tests/test_publish.py`, and `tests/test_deploy_install.py`).
+Every test should pass, including `tests/test_aggregator.py::test_checked_in_json_schema_matches_model`.
 
 ## 2. Single-Site Live Collection
 
-Set your NWS contact header first:
+NWS insists on a contact `User-Agent` (and responds with HTTP 403 if you forget):
 
 ```bash
 export WEATHERSTATION_SOURCES__NWS__USER_AGENT="(WeatherStation-Verify, you@example.com)"
@@ -58,7 +57,7 @@ print(
 PY
 ```
 
-## 3. Multi-Site Local-Only Publish & NWS Lat/Lon Auto-Discovery
+## 3. Multi-Site Local-Only Publish & NWS Lat/Lon Lookup
 
 ```bash
 uv run --isolated --with-editable . weatherstation publish \
@@ -67,10 +66,10 @@ uv run --isolated --with-editable . weatherstation publish \
   --no-git
 ```
 
-Expected:
-- Writes `/tmp/weather_multi_verify/example.json`, `old_blewett_pass.json`, `seattle.json`, and `index.json`.
-- `seattle.json` auto-discovers its NWS forecast zone from lat/lon (e.g. `WAZ315`) and populates `forecast.nws_zones`.
-- `index.json` lists all 3 sites sorted by `id`.
+Confirm:
+- `/tmp/weather_multi_verify/` contains `example.json`, `old_blewett_pass.json`, `seattle.json`, and `index.json`.
+- `seattle.json` auto-resolved its NWS forecast zone from lat/lon (e.g. `WAZ315`) and populated `forecast.nws_zones`.
+- `index.json` lists all three sites sorted by `id`.
 
 ## 4. SNOTEL SQLite Sync (Optional)
 
@@ -82,8 +81,7 @@ uv run --isolated --with-editable . weatherstation snotel-sync \
   --clean-outliers
 ```
 
-Expected:
-- Backfills `DAILY` observations for `352:WA:SNTL` and prints outlier counts.
+Should backfill `DAILY` history for `352:WA:SNTL` and print outlier counts without choking on unsupported NRCS columns.
 
 ## 5. Standalone `weatherstation_nws` Examples (Optional)
 
@@ -93,6 +91,4 @@ uv run --isolated --with-editable . python examples/fetch_point_forecast.py
 uv run --isolated --with-editable . python examples/fetch_fire_zone_forecast.py
 ```
 
-Expected:
-- Zone and point examples print live periods and active alert counts.
-- Fire zone `WAZ696` handles HTTP 404 on `/zones/fire/WAZ696/forecast` gracefully.
+Zone and point scripts should print live periods and alert counts; fire zone `WAZ696` often returns HTTP 404 on `/forecast` and should fail gracefully.

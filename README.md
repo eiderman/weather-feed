@@ -1,12 +1,12 @@
 # WeatherStation
 
-Configurable async Python weather aggregator and static JSON publisher for mountain weather, snowpack, border-zone alerts, air quality, and night-sky opportunities.
+WeatherStation pulls mountain weather, snowpack, border-zone alerts, wildfire smoke, and night-sky forecasts from five stubbornly different APIs, settles their disagreements, and writes one clean metric JSON file. Run it on a Raspberry Pi, point a static webpage or an e-paper screen at the output, and walk away.
 
 ## Packages
 
-- `weatherstation/` — Unified strict config (`config`), `SourceAdapter` plugins (`sources/`), current-conditions priority resolver (`resolve`), composable synthetic alerts (`alerts`), thin aggregator (`aggregator`), versioned Pydantic schema (`schema`), overlap-safe local/Git publisher (`publish`), forecast verification (`verification`), config migrator (`migrate`), and CLI (`cli`).
-- `weatherstation_nws/` — Standalone async typed NOAA/NWS (`api.weather.gov`) client (wrapped by `NWSSourceAdapter` and `CWOPSourceAdapter` in `weatherstation.sources.nws`).
-- `weatherstation_units/` — Standalone zero-dependency canonical metric typed units (`°C`, `m`, `mm`, `m/s`, `hPa`).
+- `weatherstation/` — Strict configuration (`config`), uniform `SourceAdapter` plugins (`sources/`), current-conditions priority rules (`resolve`), composable synthetic alerts (`alerts`), a thin aggregator (`aggregator`), the versioned Pydantic snapshot schema (`schema`), local/Git publishing (`publish`), forecast verification (`verification`), config migration (`migrate`), and the `weatherstation` CLI (`cli`).
+- `weatherstation_nws/` — Standalone async NOAA/NWS (`api.weather.gov`) client. It knows nothing about the rest of WeatherStation; `weatherstation.sources.nws` wraps it in adapters.
+- `weatherstation_units/` — Zero-dependency canonical metric units (`°C`, `m`, `mm`, `m/s`, `hPa`).
 
 ## Installation
 
@@ -22,13 +22,13 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # or: python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 ```
 
-### Automated Linux / Raspberry Pi install (`deploy/install.sh`)
+### Linux / Raspberry Pi install (`deploy/install.sh`)
 
-`deploy/install.sh` builds `.venv`, generates `deploy/.env`, and installs/enables an hourly (or 15-minute) `systemd` timer. It supports two deployment modes:
+`deploy/install.sh` builds `.venv`, writes `deploy/.env`, and installs a `systemd` timer. Pick the mode that matches where your display lives.
 
-#### Option 1: Local-only (Inky Pi / local renderer — no Git)
+#### Option 1: Local-only (Inky Pi or local renderer, no Git)
 
-Writes deterministic JSON atomically to local disk without creating or pushing to any Git repository—ideal when the same Raspberry Pi both fetches weather data and renders it to an e-paper display (e.g. Pimoroni Inky) or serves it locally:
+When the same Pi fetches the weather and drives an e-paper screen (like a Pimoroni Inky) or a local dashboard, Git is dead weight. Pass `--local-only` to skip repository setup altogether. Snapshots land atomically on disk via `tempfile` + `os.replace`, so a renderer mid-refresh never sees half a file.
 
 ```bash
 # Single site -> ~/weather-data/weather.json
@@ -45,11 +45,11 @@ Writes deterministic JSON atomically to local disk without creating or pushing t
   --user-agent "(my-inky-pi, you@example.com)"
 ```
 
-`--local-only` omits all `WEATHERSTATION_PUBLISH__GIT__*` settings from `deploy/.env` and configures `ExecStart` with `weatherstation publish --no-git`.
+`--local-only` leaves `WEATHERSTATION_PUBLISH__GIT__*` out of `deploy/.env` and sets `ExecStart` to `weatherstation publish --no-git`.
 
-#### Option 2: Publish to Git (GitHub Pages / static web clients)
+#### Option 2: Publish to Git (GitHub Pages / static clients)
 
-Writes snapshots into a dedicated public Git repository (keeping hourly data commits out of the source code repo), commits only the updated JSON file(s), and pushes with automatic `git pull --rebase` retry on non-fast-forward updates:
+To serve thin web or mobile clients with zero backend, point WeatherStation at a dedicated public GitHub Pages repo. Keeping data commits in their own repo keeps the source tree clean, serves `./weather.json` same-origin with no CORS ceremony, and recovers cleanly via `git pull --rebase` if someone else pushed a frontend edit in the meantime.
 
 ```bash
 # Single site -> ~/weather-pages/weather.json
@@ -58,7 +58,7 @@ Writes snapshots into a dedicated public Git repository (keeping hourly data com
   --git-repo-dir ~/weather-pages \
   --user-agent "(my-weatherstation, you@example.com)"
 
-# Multi-site -> ~/weather-pages/weather/<slug>.json + index.json (committed together)
+# Multi-site -> ~/weather-pages/weather/<slug>.json + index.json (one commit per run)
 ./deploy/install.sh \
   --config-dir ~/my-sites \
   --git-repo-dir ~/weather-pages \
@@ -66,21 +66,21 @@ Writes snapshots into a dedicated public Git repository (keeping hourly data com
   --user-agent "(my-weatherstation, you@example.com)"
 ```
 
-Git publish options:
-- `--no-push` — commit locally without running `git push`.
-- `--cadence 15min` — runs every 15 minutes with `--skip-if-unchanged --heartbeat-minutes 60`, skipping commits when weather data hasn't changed while still guaranteeing an hourly heartbeat.
+Useful publish flags:
+- `--no-push` — commit locally without pushing.
+- `--cadence 15min` — poll every 15 minutes with `--skip-if-unchanged --heartbeat-minutes 60`, staying quiet when nothing moved while still proving the Pi is alive once an hour.
 - `--systemd system|user|none` — install system units (default), rootless user units, or skip `systemd`.
-- `--bootstrap-snotel` — run a one-time `DAILY` SNOTEL SQLite backfill + outlier cleanup for configured SNOTEL stations.
+- `--bootstrap-snotel` — run a one-time `DAILY` SNOTEL backfill and outlier pass for any configured SNOTEL station.
 
-See [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md) for SSH deploy keys, SD-card tuning, and full Raspberry Pi setup.
+See [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md) for SSH deploy keys, SD-card survival tips, and full Pi setup.
 
 ## Configuration
 
-Every site is configured via a strict JSON file (`WeatherStationConfig`, `extra="forbid"`) with optional `WEATHERSTATION_*` nested environment overrides (using `__` as the nesting delimiter).
+Every site lives in a strict JSON file (`WeatherStationConfig`, `extra="forbid"`—typos fail loud instead of vanishing quietly). Environment variables override any field via `WEATHERSTATION_<SECTION>__<FIELD>`.
 
 ### Minimal worldwide site (Open-Meteo + Astronomy)
 
-Only `site` coordinates and timezone are required (see [sites/example.json](sites/example.json)):
+Outside the US, four fields are enough (see [sites/example.json](sites/example.json)):
 
 ```json
 {
@@ -93,9 +93,9 @@ Only `site` coordinates and timezone are required (see [sites/example.json](site
 }
 ```
 
-### US site with automatic NWS zone lookup (lat/lon)
+### US site with automatic NWS zone lookup
 
-Set `"sources": {"nws": {"enabled": true}}` with no zone IDs to auto-discover the NWS forecast zone from `/points/{lat},{lon}` (see [sites/seattle.json](sites/seattle.json)):
+If you want NWS forecasts and alerts without hunting down zone codes, turn NWS on with an empty zone list (see [sites/seattle.json](sites/seattle.json)). WeatherStation asks `/points/{lat},{lon}` which forecast zone owns those coordinates and uses it for alerts and zone forecasts alike:
 
 ```json
 {
@@ -112,24 +112,24 @@ Set `"sources": {"nws": {"enabled": true}}` with no zone IDs to auto-discover th
 }
 ```
 
-### Full mountain site (explicit border zones + CWOP + SNOTEL)
+### Full mountain site (border zones + CWOP + SNOTEL)
 
-See [sites/old_blewett_pass.json](sites/old_blewett_pass.json) for an explicit multi-zone NWS + CWOP + SNOTEL configuration.
+Sites perched on an NWS zone seam—like Old Blewett Pass, WA—can list multiple zones explicitly alongside a local CWOP station and SNOTEL triplet. See [sites/old_blewett_pass.json](sites/old_blewett_pass.json).
 
 ### Multi-site directory (`--config-dir`)
 
-Point `--config-dir` (or `WEATHERSTATION_CONFIG_DIR`) at a directory of `*.json` site configs. Each site writes `<output_dir>/<slug>.json` (where `<slug>` is `site.id` or the config filename stem), plus `<output_dir>/index.json` listing all sites, coordinates, timestamps, and degraded sources. To publish a subset of sites from `sites/` without including `example.json`, symlink only the files you want into a separate directory (e.g. `~/weatherstation-data/sites/`).
+Give `--config-dir` (or `WEATHERSTATION_CONFIG_DIR`) a folder of `*.json` site configs and one install handles them all. Each site writes `<output_dir>/<slug>.json` (using `site.id` or the filename stem), plus an `<output_dir>/index.json` manifest listing every site's coordinates, timestamp, and degraded sources. To publish a hand-picked subset from `sites/` without dragging `example.json` along, symlink only the configs you want into a small directory like `~/weatherstation-data/sites/`.
 
 ### Environment overrides
 
-Keep personal contact info out of committed JSON via environment variables:
+Keep contact strings out of committed JSON by passing them in the environment:
 
 ```bash
 export WEATHERSTATION_CONFIG_PATH=sites/old_blewett_pass.json
 export WEATHERSTATION_SOURCES__NWS__USER_AGENT="(my-weatherstation, you@example.com)"
 ```
 
-Any nested field—including alert thresholds (`WEATHERSTATION_ALERTS__AURORA_KP_MIN=4.5`) or publish targets (`WEATHERSTATION_PUBLISH__OUTPUT_DIR=...`)—can be overridden via `WEATHERSTATION_<SECTION>__<FIELD>`.
+The same nested syntax reaches every setting in the schema, from aurora thresholds (`WEATHERSTATION_ALERTS__AURORA_KP_MIN=4.5`) to publish targets (`WEATHERSTATION_PUBLISH__OUTPUT_DIR=...`).
 
 ### Migrating legacy configs (`0.1.x` -> `0.2.0`)
 
@@ -150,7 +150,7 @@ weatherstation collect --config sites/old_blewett_pass.json --out data/weather.j
 # Multi-site collect (<slug>.json + index.json)
 weatherstation collect --config-dir ~/my-sites --output-dir data/weather
 
-# Local-only publish (overlap-safe lock, atomic writes, optional verification DB, no Git)
+# Local-only publish (flock lock, atomic writes, optional verification DB, no Git)
 weatherstation publish --config-dir ~/my-sites --output-dir ~/weather-data/weather --no-git
 
 # Git publish (atomic write, commit updated files, push with rebase retry)
@@ -167,11 +167,11 @@ weatherstation verify --db ~/weatherstation-data/forecast_verification.sqlite --
 weatherstation schema --out schema/weather_snapshot.schema.json
 ```
 
-*(You can also invoke via `python -m weatherstation <command>`.)*
+*(Every command also runs via `python -m weatherstation <command>`.)*
 
-## Standalone NWS Client Example
+## Standalone NWS Client
 
-`weatherstation_nws` stays standalone and depends only on `httpx`, `pydantic`, `cachetools`, and `weatherstation_units`:
+`weatherstation_nws` travels light—just `httpx`, `pydantic`, `cachetools`, and `weatherstation_units`:
 
 ```python
 import asyncio
@@ -194,14 +194,14 @@ asyncio.run(main())
 
 ## Running Tests
 
-All unit tests run offline against mocked transports and temporary SQLite/Git directories:
+The test suite runs offline against mocked transports and temporary SQLite/Git directories:
 
 ```bash
 uv run --offline --isolated --with-editable . --with pytest pytest -v
 ```
 
-## Deployment & Verification Docs
+## Further Reading
 
-- Raspberry Pi deployment guide (local-only & Git publishing): [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md)
+- Raspberry Pi deployment (local-only & Git publishing): [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md)
 - Live-API verification checklist: [VERIFICATION.md](VERIFICATION.md)
 - Forecast verification SQLite schema: [deploy/VERIFICATION_LOG.md](deploy/VERIFICATION_LOG.md)

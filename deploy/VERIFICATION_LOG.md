@@ -1,28 +1,28 @@
 # Forecast Verification Archive & Analysis Guide
 
-When `WEATHERSTATION_PUBLISH__VERIFICATION_DB_PATH` (or `publish.verification_db_path` in config) is configured, each `weatherstation publish` run appends issued forecasts and ground-truth observations to a Pi-local SQLite database (`forecast_verification.sqlite`, WAL mode, excluded from Git).
+Weather forecasts love to sound confident; ground-truth sensors keep them honest. When `WEATHERSTATION_PUBLISH__VERIFICATION_DB_PATH` (or `publish.verification_db_path`) is set, every `weatherstation publish` run appends issued forecasts and real sensor readings to a Pi-local SQLite WAL database (`forecast_verification.sqlite`, excluded from Git).
 
 ## Append-Only Pi Design
 
-On the Raspberry Pi Zero 2 W, the database is intentionally **append-only with zero indexes** (`sqlite_master` contains no primary-key or secondary B-tree indexes):
+On a Raspberry Pi Zero 2 W, the database is deliberately **append-only with zero indexes** (`sqlite_master` holds no primary-key or secondary B-tree indexes):
 
-- Every write is a sequential `rowid` append with minimal SD card write amplification and disk overhead.
-- Because the tables are append-only, consecutive hourly runs append repeated observation rows when a sensor (such as daily SNOTEL) has not changed yet. The built-in scoring CLI deduplicates at read time so repeated rows never skew bias, MAE, or sample counts.
-- Never run heavy ad-hoc SQL queries directly on the Pi if the file grows large; export a consistent copy to a workstation and add indexes there.
+- Every insert is a cheap sequential `rowid` append, keeping SD wear and memory use tiny.
+- Hourly runs will naturally repeat unchanged daily sensor readings. The scoring CLI deduplicates at read time so repeated rows never pad sample counts or skew bias.
+- Once the file grows large, copy it to a workstation before running heavy ad-hoc SQL.
 
 ---
 
 ## SQLite Schema
 
-All numeric values are stored in canonical metric units (`°C`, `m`, `mm`, `m/s`) and all timestamps are ISO-8601 UTC (`...Z`). Existing databases created before multi-site support are automatically migrated with `ALTER TABLE ... ADD COLUMN site_id`.
+Every number is stored in canonical metric (`°C`, `m`, `mm`, `m/s`) and every timestamp is UTC ISO-8601 (`...Z`). Older databases without `site_id` are migrated in place on first write.
 
 ### `forecast_records`
 
 ```sql
 CREATE TABLE forecast_records (
-    issued_at_utc  TEXT NOT NULL, -- Snapshot generation time (Open-Meteo) or zone updated_at_utc (NWS)
-    valid_time_utc TEXT NOT NULL, -- Target valid timestamp (hourly: exact hour; daily: YYYY-MM-DDT00:00:00Z)
-    lead_hours     REAL NOT NULL, -- Hours from issue to valid time (daily metrics use 24h steps: 0, 24, 48, ...)
+    issued_at_utc  TEXT NOT NULL, -- Snapshot time (Open-Meteo) or zone updated_at_utc (NWS)
+    valid_time_utc TEXT NOT NULL, -- Target valid time (hourly: exact hour; daily: YYYY-MM-DDT00:00:00Z)
+    lead_hours     REAL NOT NULL, -- Hours from issue to valid time (daily uses 24h steps: 0, 24, 48, ...)
     source         TEXT NOT NULL, -- 'open_meteo', 'nws:WAZ522', 'nws:WAZ048', ...
     metric         TEXT NOT NULL, -- Canonical metric name (see table below)
     value          REAL NOT NULL, -- Forecast value in canonical metric units
@@ -33,7 +33,7 @@ CREATE TABLE forecast_records (
 
 ### `observation_records`
 
-Only actual ground-truth sensor readings (`cwop` and `snotel`) are recorded—never modeled `[Open-Meteo]` fallbacks.
+Only physical sensors (`cwop` and `snotel`) land here—never modeled Open-Meteo fallbacks.
 
 ```sql
 CREATE TABLE observation_records (
@@ -68,9 +68,9 @@ CREATE TABLE observation_records (
 
 ---
 
-## Step 1: Export a Consistent Copy from the Pi
+## Step 1: Export a Clean Copy from the Pi
 
-Because the Pi uses WAL mode, take a safe online backup with `sqlite3` rather than copying raw files while a run might be writing:
+WAL mode means `cp` can catch a database mid-sentence. Use `sqlite3 .backup` instead:
 
 ```bash
 # On the Pi
@@ -83,47 +83,41 @@ scp "$USER@<pi-host>:/tmp/forecast_verification_export.sqlite" ./forecast_verifi
 
 ---
 
-## Step 2: Run the Built-In Scoring CLI
+## Step 2: Score with the CLI
 
 ```bash
-# 90-day summary across all metrics, sources, and lead buckets (0-24h, 24-48h, 48-72h, 72h+)
+# 90-day scorecard across all metrics, sources, and lead buckets (0-24h, 24-48h, 48-72h, 72h+)
 weatherstation verify --db forecast_verification.sqlite --days 90
 
-# Filter to a single site in a multi-site DB
+# Filter to one site in a multi-site DB
 weatherstation verify --db forecast_verification.sqlite --days 90 --site old_blewett_pass
 
-# Compare Open-Meteo vs. NWS zones on daily high temperature
-weatherstation verify \
-  --db forecast_verification.sqlite \
-  --days 90 \
-  --metric temperature_max
+# Compare Open-Meteo vs. NWS zones on daily highs
+weatherstation verify --db forecast_verification.sqlite --days 90 --metric temperature_max
 
-# Score hourly temperature specifically against SNOTEL (default prefers CWOP when both exist)
+# Score hourly temperature against SNOTEL specifically (default prefers CWOP when both report)
 weatherstation verify \
   --db forecast_verification.sqlite \
   --days 90 \
   --metric temperature \
   --obs-source snotel
 
-# All-time JSON export for notebooks / plotting
-weatherstation verify \
-  --db forecast_verification.sqlite \
-  --days 0 \
-  --json > scores.json
+# All-time JSON export for plotting
+weatherstation verify --db forecast_verification.sqlite --days 0 --json > scores.json
 ```
 
-### Interpreting the Metrics
+### Reading the Numbers
 
-- **Bias (`mean(forecast - observed)`)**: Systematic error. `+1.5 °C` means the forecast ran 1.5 °C warmer than the sensor; `-1.5 °C` means it ran colder.
-- **MAE (`mean(|forecast - observed|)`)**: Typical error magnitude regardless of sign. Use MAE as the primary ranking metric when choosing the best source per metric/lead bucket, and Bias to spot elevation or downscaling offsets.
-- **N (sample count)**: Number of paired `(forecast, observation)` points. Wait for at least **30–60 days** (ideally across multiple weather regimes/storms) before switching primary forecast sources.
-- **Timestamp matching**: Daily metrics require an exact `valid_time_utc == observed_at_utc` match. Sub-daily metrics match the closest observation within `--tolerance-minutes` (default `30`), preferring `cwop` over `snotel` if both sensors report for the same hour.
+- **Bias (`mean(forecast - observed)`)**: Systematic lean. `+1.5 °C` means the model ran 1.5 °C warm; `-1.5 °C` means it ran cold.
+- **MAE (`mean(|forecast - observed|)`)**: Typical miss regardless of direction. Rank sources by MAE first, then inspect Bias for elevation or downscaling drift.
+- **N**: Paired `(forecast, observation)` count. Give it **30–60 days** across a few storms before demoting a forecast source.
+- **Matching**: Daily metrics require exact `valid_time_utc == observed_at_utc`. Sub-daily metrics pair with the nearest reading inside `--tolerance-minutes` (default `30`), favoring `cwop` over `snotel` when both exist.
 
 ---
 
-## Step 3: Ad-Hoc SQL & Optional Temporary Indexes on Your Workstation
+## Step 3: Ad-Hoc SQL on a Workstation
 
-Adding secondary indexes is **not required**—the built-in scoring CLI scans in a single pass. If you are running many iterative ad-hoc SQL joins on an exported copy (never on the Pi), adding temporary secondary indexes can speed them up:
+The CLI scans in one pass and needs no indexes. If you plan to run repeated custom SQL joins on an exported copy (never on the Pi), temporary indexes help:
 
 ```sql
 CREATE INDEX IF NOT EXISTS idx_forecast_site_metric_source_valid
@@ -133,7 +127,7 @@ CREATE INDEX IF NOT EXISTS idx_observation_site_metric_time
     ON observation_records (site_id, metric, observed_at_utc);
 ```
 
-### Example: Compare Daily High Temperature Accuracy by Source & Lead Bucket
+### Example: Daily High Accuracy by Source & Lead Bucket
 
 ```sql
 WITH dedup_f AS (
