@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, get_args, get_origin
@@ -17,6 +18,17 @@ from .schema import SnotelDurationName
 
 ENV_PREFIX = "WEATHERSTATION_"
 CONFIG_PATH_ENV = f"{ENV_PREFIX}CONFIG_PATH"
+CONFIG_DIR_ENV = f"{ENV_PREFIX}CONFIG_DIR"
+
+_SLUG_CLEAN_RE = re.compile(r"[^a-z0-9]+")
+
+
+def slugify_site_id(value: str) -> str:
+    """Convert a site name or filename stem into a safe lowercase filename slug."""
+    slug = _SLUG_CLEAN_RE.sub("_", value.strip().lower()).strip("_")
+    if not slug:
+        raise ValueError(f"Could not derive a valid site slug from {value!r}")
+    return slug
 
 
 class _ConfigModel(BaseModel):
@@ -72,10 +84,21 @@ class SiteConfig(_ConfigModel):
     longitude: float
     timezone: str
     elevation_m: int | None = None
+    id: str | None = None
 
     @property
     def elevation(self) -> Length | None:
         return Length.from_m(self.elevation_m) if self.elevation_m is not None else None
+
+    @property
+    def slug(self) -> str:
+        return slugify_site_id(self.id or self.name)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _coerce_id(cls, value: Any) -> str | None:
+        cleaned = _normalize_optional_str(value)
+        return slugify_site_id(cleaned) if cleaned is not None else None
 
     @field_validator("name")
     @classmethod
@@ -123,15 +146,25 @@ class OpenMeteoSourceConfig(_ConfigModel):
 
 
 class NWSSourceConfig(_ConfigModel):
-    """NOAA/NWS alerts and border-zone forecast settings (optional; US-only)."""
+    """NOAA/NWS alerts and border-zone forecast settings (optional; US-only).
 
+    - `enabled=None` (default): enabled automatically when `alert_zones` or `snow_zones` is non-empty.
+    - `enabled=True` with empty zones: auto-discovers the forecast zone via `/points/{lat},{lon}`.
+    - `enabled=False`: explicitly disabled even if zones are configured.
+    """
+
+    enabled: bool | None = None
     user_agent: str | None = None
     alert_zones: tuple[str, ...] = ()
     snow_zones: tuple[str, ...] = ()
     snow_level_threshold_m: int = 1524
 
     @property
-    def enabled(self) -> bool:
+    def is_enabled(self) -> bool:
+        if self.enabled is False:
+            return False
+        if self.enabled is True:
+            return True
         return bool(self.alert_zones or self.snow_zones)
 
     @property
@@ -244,6 +277,7 @@ class PublishConfig(_ConfigModel):
     """Snapshot output, overlap locking, verification logging, and Git publish settings."""
 
     output_path: Path = Path("data/weather.json")
+    output_dir: Path | None = None
     cadence_minutes: int = 60
     lock_file: Path | None = None
     skip_if_unchanged: bool = False
@@ -259,7 +293,7 @@ class PublishConfig(_ConfigModel):
             return value
         return Path(str(value).strip())
 
-    @field_validator("lock_file", "verification_db_path", mode="before")
+    @field_validator("output_dir", "lock_file", "verification_db_path", mode="before")
     @classmethod
     def _coerce_opt_paths(cls, value: Any) -> Path | None:
         return _normalize_optional_path(value)
@@ -372,7 +406,7 @@ def load_config(
         merged.update(raw)
 
     for key in sorted(environ.keys()):
-        if not key.startswith(ENV_PREFIX) or key == CONFIG_PATH_ENV:
+        if not key.startswith(ENV_PREFIX) or key in {CONFIG_PATH_ENV, CONFIG_DIR_ENV}:
             continue
         suffix = key[len(ENV_PREFIX) :]
         if not suffix:
@@ -385,3 +419,39 @@ def load_config(
         _set_nested(merged, segments, coerced)
 
     return WeatherStationConfig.model_validate(merged)
+
+
+def load_configs_from_dir(
+    config_dir: str | Path,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> list[WeatherStationConfig]:
+    """Load all non-hidden `*.json` site configs in `config_dir` with shared env overrides."""
+    directory = Path(config_dir)
+    if not directory.is_dir():
+        raise ValueError(f"Config directory does not exist: {directory}")
+
+    json_files = sorted(
+        path
+        for path in directory.iterdir()
+        if path.is_file()
+        and path.suffix.lower() == ".json"
+        and not path.name.startswith(".")
+        and path.name.lower() != "index.json"
+    )
+    if not json_files:
+        raise ValueError(f"No site config JSON files found in {directory}")
+
+    configs: list[WeatherStationConfig] = []
+    seen_slugs: dict[str, Path] = {}
+    for path in json_files:
+        cfg = load_config(path, env=env)
+        if cfg.site.id is None:
+            cfg = cfg.model_copy(update={"site": cfg.site.model_copy(update={"id": slugify_site_id(path.stem)})})
+        slug = cfg.site.slug
+        if slug in seen_slugs:
+            raise ValueError(f"Duplicate site id {slug!r} in {seen_slugs[slug]} and {path}")
+        seen_slugs[slug] = path
+        configs.append(cfg)
+
+    return configs

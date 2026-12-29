@@ -131,12 +131,23 @@ class PointReference(_NWSModel):
     forecast: str
     forecast_hourly: str
     forecast_grid_data: str
+    forecast_zone: str | None = None
     observation_stations: str | None = None
     forecast_office: str | None = None
     city: str | None = None
     state: str | None = None
     timezone: str | None = None
     radar_station: str | None = None
+
+    @property
+    def forecast_zone_id(self) -> str | None:
+        """Extract the NWS forecast zone code (e.g. 'WAZ522') from `forecast_zone` URL."""
+        if not self.forecast_zone:
+            return None
+        cleaned = self.forecast_zone.strip().rstrip("/")
+        if not cleaned:
+            return None
+        return cleaned.rsplit("/", 1)[-1].upper() or None
 
     @classmethod
     def from_api(cls, payload: dict[str, Any]) -> "PointReference":
@@ -167,6 +178,7 @@ class PointReference(_NWSModel):
             forecast=str(properties["forecast"]),
             forecast_hourly=str(properties["forecastHourly"]),
             forecast_grid_data=str(properties["forecastGridData"]),
+            forecast_zone=properties.get("forecastZone"),
             observation_stations=properties.get("observationStations"),
             forecast_office=properties.get("forecastOffice"),
             city=city_info.get("city"),

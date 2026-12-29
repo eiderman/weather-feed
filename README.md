@@ -19,8 +19,17 @@ Builds `.venv` via `uv` or `python3 -m venv`, generates `deploy/.env`, and optio
 ```bash
 git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
 cd ~/weatherstation
+
+# GitHub Pages publisher (single site)
 ./deploy/install.sh \
   --config sites/old_blewett_pass.json \
+  --user-agent "(my-weatherstation, you@example.com)"
+
+# Local-only / Inky Pi (no Git) fetching multiple sites into ~/weather-data/weather/
+./deploy/install.sh \
+  --local-only \
+  --config-dir sites \
+  --output-dir ~/weather-data/weather \
   --user-agent "(my-weatherstation, you@example.com)"
 # Run `./deploy/install.sh --help` for all options (--systemd system|user|none, --cadence, --bootstrap-snotel, --dry-run)
 ```
@@ -50,7 +59,7 @@ A minimal worldwide site needs only `site` coordinates and timezone (see [sites/
 }
 ```
 
-A full mountain-pass configuration enabling NWS border zones, CWOP, SNOTEL, air quality, aurora, and astronomy is in [sites/old_blewett_pass.json](sites/old_blewett_pass.json). Keep personal contact info out of committed JSON via environment variables:
+A full mountain-pass configuration enabling NWS border zones, CWOP, SNOTEL, air quality, aurora, and astronomy is in [sites/old_blewett_pass.json](sites/old_blewett_pass.json). A city example using lat/lon NWS zone auto-discovery (`"sources": {"nws": {"enabled": true}}`) is in [sites/seattle.json](sites/seattle.json). Keep personal contact info out of committed JSON via environment variables:
 
 ```bash
 export WEATHERSTATION_CONFIG_PATH=sites/old_blewett_pass.json
@@ -77,9 +86,13 @@ weatherstation migrate-config \
 # Collect a single deterministic static JSON snapshot
 weatherstation collect --config sites/old_blewett_pass.json --out data/weather.json
 
-# Overlap-safe publish (atomic write + optional Git commit/push)
+# Collect multiple sites into a directory (<slug>.json + index.json manifest)
+weatherstation collect --config-dir sites --output-dir data/weather
+
+# Overlap-safe publish (atomic write + optional Git commit/push; add --no-git for local-only)
 weatherstation publish --config sites/old_blewett_pass.json --dry-run
-weatherstation publish --config sites/old_blewett_pass.json --push
+weatherstation publish --config-dir sites --output-dir ~/weather-pages/weather --push
+weatherstation publish --config-dir sites --output-dir ~/weather-data/weather --no-git
 
 # Backfill or incrementally update a local SNOTEL SQLite DB
 weatherstation snotel-sync --config sites/old_blewett_pass.json --mode replace --clean-outliers

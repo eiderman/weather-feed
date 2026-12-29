@@ -1,0 +1,22 @@
+{
+  "site": {
+    "id": "seattle",
+    "name": "Downtown Seattle",
+    "latitude": 47.6062,
+    "longitude": -122.3321,
+    "timezone": "America/Los_Angeles"
+  },
+  "sources": {
+    "open_meteo": {
+      "enabled": true,
+      "air_quality": true
+    },
+    "nws": {
+      "enabled": true
+    },
+    "astronomy": {
+      "enabled": true,
+      "aurora": true
+    }
+  }
+}

@@ -94,6 +94,28 @@ def test_install_dry_run_user_mode_and_15min_cadence(tmp_path: Path) -> None:
     assert "--push" not in out
 
 
+def test_install_dry_run_local_only_multi_site_inky_pi(tmp_path: Path) -> None:
+    env_file = tmp_path / "deploy.env"
+    out_dir = tmp_path / "weather"
+    proc = _run_install(
+        "--dry-run",
+        "--local-only",
+        "--config-dir",
+        str(REPO_ROOT / "sites"),
+        "--output-dir",
+        str(out_dir),
+        "--env-file",
+        str(env_file),
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout
+    assert f"WEATHERSTATION_CONFIG_DIR={REPO_ROOT / 'sites'}" in out
+    assert f"WEATHERSTATION_PUBLISH__OUTPUT_DIR={out_dir}" in out
+    assert "WEATHERSTATION_PUBLISH__GIT__REPO_DIR=" not in out
+    assert "weatherstation publish --no-git" in out
+    assert "--push" not in out
+
+
 def test_install_rejects_invalid_options() -> None:
     bad_cadence = _run_install("--dry-run", "--cadence", "daily")
     assert bad_cadence.returncode == 2

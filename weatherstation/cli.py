@@ -6,15 +6,23 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from .aggregator import build_weather_snapshot
-from .config import WeatherStationConfig, load_config
+from .config import CONFIG_DIR_ENV, WeatherStationConfig, load_config, load_configs_from_dir
 from .formatting import atomic_write_text, to_deterministic_json
 from .migrate import parse_dotenv_file, render_env_file, translate_legacy_config
-from .publish import LOCK_EXIT_CODE, PublishLockError, load_previous_snapshot, run_publish
+from .publish import (
+    LOCK_EXIT_CODE,
+    PublishLockError,
+    build_directory_manifest,
+    load_previous_snapshot,
+    run_publish,
+    run_publish_many,
+)
 from .schema import export_json_schema
 from .sources.snotel import clean_outliers, replace_history, update_history
 from .verification import VerificationLogStore, format_score_report
@@ -28,24 +36,43 @@ def _apply_publish_overrides(config: WeatherStationConfig, args: argparse.Namesp
 
     if getattr(args, "out", None) is not None:
         publish_updates["output_path"] = args.out
+    if getattr(args, "output_dir", None) is not None:
+        publish_updates["output_dir"] = args.output_dir
     if getattr(args, "no_previous", False):
         publish_updates["use_existing_as_previous"] = False
     if getattr(args, "skip_if_unchanged", False):
         publish_updates["skip_if_unchanged"] = True
     if getattr(args, "heartbeat_minutes", None) is not None:
         publish_updates["heartbeat_minutes"] = args.heartbeat_minutes
-    if getattr(args, "git_repo_dir", None) is not None:
-        git_updates["repo_dir"] = args.git_repo_dir
-    if getattr(args, "push", False):
-        git_updates["push"] = True
-    if getattr(args, "no_push", False):
+    if getattr(args, "no_git", False):
+        git_updates["repo_dir"] = None
         git_updates["push"] = False
+    else:
+        if getattr(args, "git_repo_dir", None) is not None:
+            git_updates["repo_dir"] = args.git_repo_dir
+        if getattr(args, "push", False):
+            git_updates["push"] = True
+        if getattr(args, "no_push", False):
+            git_updates["push"] = False
 
     if git_updates:
         publish_updates["git"] = config.publish.git.model_copy(update=git_updates)
     if not publish_updates:
         return config
     return config.model_copy(update={"publish": config.publish.model_copy(update=publish_updates)})
+
+
+def _resolve_configs(args: argparse.Namespace) -> tuple[list[WeatherStationConfig], bool]:
+    """Load either a directory of site configs or a single site config."""
+    config_dir: Path | None = getattr(args, "config_dir", None)
+    if config_dir is None and getattr(args, "config", None) is None:
+        env_dir = os.environ.get(CONFIG_DIR_ENV, "").strip()
+        if env_dir:
+            config_dir = Path(env_dir)
+
+    if config_dir is not None:
+        return load_configs_from_dir(config_dir), True
+    return [load_config(getattr(args, "config", None))], False
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -56,20 +83,25 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     # collect
-    p_collect = sub.add_parser("collect", help="Collect one weather snapshot and write JSON.")
-    p_collect.add_argument("--config", type=Path, default=None, help="Path to WeatherStationConfig JSON")
-    p_collect.add_argument("--out", type=Path, default=None, help="Output JSON path (overrides config.publish.output_path)")
-    p_collect.add_argument("--previous", type=Path, default=None, help="Optional prior snapshot for stale carryover")
+    p_collect = sub.add_parser("collect", help="Collect one or more weather snapshots and write JSON.")
+    p_collect.add_argument("--config", type=Path, default=None, help="Path to a single WeatherStationConfig JSON")
+    p_collect.add_argument("--config-dir", type=Path, default=None, help="Directory of site JSON configs (multi-site)")
+    p_collect.add_argument("--out", type=Path, default=None, help="Output JSON file path (single-site)")
+    p_collect.add_argument("--output-dir", type=Path, default=None, help="Output directory for <slug>.json + index.json")
+    p_collect.add_argument("--previous", type=Path, default=None, help="Optional prior snapshot for stale carryover (single-site)")
 
     # publish
     p_pub = sub.add_parser("publish", help="Overlap-safe collect, atomic write, and optional Git publish.")
-    p_pub.add_argument("--config", type=Path, default=None, help="Path to WeatherStationConfig JSON")
-    p_pub.add_argument("--out", type=Path, default=None, help="Output JSON path override")
-    p_pub.add_argument("--previous", type=Path, default=None, help="Prior snapshot path override")
+    p_pub.add_argument("--config", type=Path, default=None, help="Path to a single WeatherStationConfig JSON")
+    p_pub.add_argument("--config-dir", type=Path, default=None, help="Directory of site JSON configs (multi-site)")
+    p_pub.add_argument("--out", type=Path, default=None, help="Output JSON file path override (single-site)")
+    p_pub.add_argument("--output-dir", type=Path, default=None, help="Output directory for <slug>.json + index.json")
+    p_pub.add_argument("--previous", type=Path, default=None, help="Prior snapshot path override (single-site)")
     p_pub.add_argument("--no-previous", action="store_true", help="Disable stale carryover from existing output")
     p_pub.add_argument("--skip-if-unchanged", action="store_true", help="Skip write/commit when unchanged within heartbeat")
     p_pub.add_argument("--heartbeat-minutes", type=int, default=None, help="Heartbeat interval in minutes")
     p_pub.add_argument("--git-repo-dir", type=Path, default=None, help="Override config.publish.git.repo_dir")
+    p_pub.add_argument("--no-git", action="store_true", help="Write locally only; disable Git commit and push")
     p_pub.add_argument("--push", action="store_true", help="Push commit to configured Git remote/branch")
     p_pub.add_argument("--no-push", action="store_true", help="Do not push commit even if config.publish.git.push=true")
     p_pub.add_argument("--dry-run", action="store_true", help="Collect without modifying files or Git")
@@ -77,6 +109,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # snotel-sync
     p_snotel = sub.add_parser("snotel-sync", help="Backfill or update local SNOTEL SQLite history.")
     p_snotel.add_argument("--config", type=Path, default=None, help="Path to WeatherStationConfig JSON")
+    p_snotel.add_argument("--config-dir", type=Path, default=None, help="Directory of site JSON configs")
     p_snotel.add_argument("--mode", choices=("replace", "update"), default="update", help="Sync mode (default: update)")
     p_snotel.add_argument("--clean-outliers", action="store_true", help="Null obvious sensor spikes after sync")
     p_snotel.add_argument("--db", type=Path, default=None, help="SQLite DB path override")
@@ -90,6 +123,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--metric", default=None, help="Optional metric filter")
     p_verify.add_argument("--source", default=None, help="Optional forecast source filter")
     p_verify.add_argument("--obs-source", default=None, help="Optional observation source filter")
+    p_verify.add_argument("--site", default=None, help="Optional site_id filter")
     p_verify.add_argument("--tolerance-minutes", type=int, default=30, help="Sub-daily match tolerance in minutes")
     p_verify.add_argument("--json", action="store_true", help="Emit scores as JSON")
 
@@ -109,7 +143,42 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_collect(args: argparse.Namespace) -> int:
-    config = load_config(args.config)
+    configs, is_dir = _resolve_configs(args)
+    output_dir = args.output_dir or configs[0].publish.output_dir
+    if is_dir or output_dir is not None:
+        target_dir = output_dir or Path("data/weather")
+
+        async def _collect_all() -> None:
+            entries = []
+            snapshots = await asyncio.gather(
+                *(
+                    build_weather_snapshot(
+                        cfg,
+                        previous_snapshot=load_previous_snapshot(target_dir / f"{cfg.site.slug}.json"),
+                    )
+                    for cfg in configs
+                )
+            )
+            for cfg, snap in zip(configs, snapshots):
+                out_file = target_dir / f"{cfg.site.slug}.json"
+                atomic_write_text(out_file, to_deterministic_json(snap))
+                degraded = tuple(
+                    name
+                    for name, st in sorted(snap.source_status.items())
+                    if st.status not in {"ok", "disabled"}
+                )
+                entries.append((cfg, snap, out_file.name, degraded))
+                print(f"Wrote {out_file}")
+            run_ts = max(snap.meta.generated_at_utc for snap in snapshots)
+            manifest_path = target_dir / "index.json"
+            manifest = build_directory_manifest(entries, generated_at_utc=run_ts)
+            atomic_write_text(manifest_path, to_deterministic_json(manifest))
+            print(f"Wrote {manifest_path}")
+
+        asyncio.run(_collect_all())
+        return 0
+
+    config = configs[0]
     out_path: Path = args.out or config.publish.output_path
     previous = load_previous_snapshot(args.previous)
     snapshot = asyncio.run(build_weather_snapshot(config, previous_snapshot=previous))
@@ -119,7 +188,39 @@ def _cmd_collect(args: argparse.Namespace) -> int:
 
 
 def _cmd_publish(args: argparse.Namespace) -> int:
-    config = _apply_publish_overrides(load_config(args.config), args)
+    raw_configs, is_dir = _resolve_configs(args)
+    configs = [_apply_publish_overrides(cfg, args) for cfg in raw_configs]
+    use_multi = is_dir or args.output_dir is not None or configs[0].publish.output_dir is not None
+
+    if use_multi:
+        try:
+            multi = asyncio.run(
+                run_publish_many(
+                    configs,
+                    output_dir=args.output_dir or configs[0].publish.output_dir,
+                    dry_run=args.dry_run,
+                )
+            )
+        except PublishLockError as exc:
+            logger.warning("%s", exc)
+            return LOCK_EXIT_CODE
+
+        if multi.dry_run:
+            print(f"Dry run complete for {len(multi.site_results)} sites in {multi.output_dir} ({multi.generated_at_utc})")
+        else:
+            wrote = sum(1 for r in multi.site_results if r.wrote_file)
+            skipped = sum(1 for r in multi.site_results if r.skipped_unchanged)
+            summary = f"Published {wrote} site(s) ({skipped} unchanged) to {multi.output_dir} ({multi.generated_at_utc})"
+            if multi.committed:
+                summary += f", committed {(multi.commit_sha or '')[:10]}"
+            if multi.pushed:
+                summary += ", pushed"
+                if multi.rebased_on_push:
+                    summary += " (after rebase)"
+            print(summary)
+        return 0
+
+    config = configs[0]
     try:
         result = asyncio.run(
             run_publish(
@@ -149,37 +250,47 @@ def _cmd_publish(args: argparse.Namespace) -> int:
 
 
 def _cmd_snotel_sync(args: argparse.Namespace) -> int:
-    config = load_config(args.config)
-    snotel_cfg = config.sources.snotel
-    triplet = args.triplet or snotel_cfg.triplet
-    db_path = args.db or snotel_cfg.db_path
-    duration = (args.duration or snotel_cfg.duration).upper()
-    user_agent = config.sources.nws.user_agent or "weatherstation-snotel"
+    configs, _ = _resolve_configs(args)
+    seen_triplets: set[tuple[str, Path, str]] = set()
+    targets: list[tuple[str, Path, str, str]] = []
+    for cfg in configs:
+        snotel_cfg = cfg.sources.snotel
+        triplet = args.triplet or snotel_cfg.triplet
+        db_path = args.db or snotel_cfg.db_path
+        duration = (args.duration or snotel_cfg.duration).upper()
+        user_agent = cfg.sources.nws.user_agent or "weatherstation-snotel"
+        if not triplet:
+            continue
+        if db_path is None:
+            raise SystemExit("No SNOTEL DB path configured (set sources.snotel.db_path or pass --db)")
+        key = (triplet, db_path, duration)
+        if key not in seen_triplets:
+            seen_triplets.add(key)
+            targets.append((triplet, db_path, duration, user_agent))
 
-    if not triplet:
+    if not targets:
         raise SystemExit("No SNOTEL triplet configured (set sources.snotel.triplet or pass --triplet)")
-    if db_path is None:
-        raise SystemExit("No SNOTEL DB path configured (set sources.snotel.db_path or pass --db)")
 
     async def _run() -> None:
-        if args.mode == "replace":
-            changed = await replace_history(
-                db_path=db_path,
-                station_triplet=triplet,
-                duration=duration,
-                user_agent=user_agent,
-            )
-        else:
-            changed = await update_history(
-                db_path=db_path,
-                station_triplet=triplet,
-                duration=duration,
-                user_agent=user_agent,
-            )
-        print(f"SNOTEL {args.mode} ({triplet}, {duration}) changed={changed}")
-        if args.clean_outliers:
-            nulled = await clean_outliers(db_path=db_path, station_triplet=triplet, duration=duration)
-            print(f"Outliers nulled: {nulled}")
+        for triplet, db_path, duration, user_agent in targets:
+            if args.mode == "replace":
+                changed = await replace_history(
+                    db_path=db_path,
+                    station_triplet=triplet,
+                    duration=duration,
+                    user_agent=user_agent,
+                )
+            else:
+                changed = await update_history(
+                    db_path=db_path,
+                    station_triplet=triplet,
+                    duration=duration,
+                    user_agent=user_agent,
+                )
+            print(f"SNOTEL {args.mode} ({triplet}, {duration}) changed={changed}")
+            if args.clean_outliers:
+                nulled = await clean_outliers(db_path=db_path, station_triplet=triplet, duration=duration)
+                print(f"Outliers nulled ({triplet}): {nulled}")
 
     asyncio.run(_run())
     return 0
@@ -193,6 +304,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         metric=args.metric,
         source=args.source,
         obs_source=args.obs_source,
+        site_id=args.site,
         match_tolerance_minutes=args.tolerance_minutes,
     )
     if args.json:

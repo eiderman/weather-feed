@@ -26,6 +26,8 @@ from .config import (
     SourcesConfig,
     WeatherStationConfig,
     load_config,
+    load_configs_from_dir,
+    slugify_site_id,
 )
 from .formatting import (
     SourceStatus,
@@ -79,8 +81,10 @@ __all__ = [
     "evaluate_synthetic_alerts",
     "export_json_schema",
     "load_config",
+    "load_configs_from_dir",
     "parse_utc",
     "round_opt",
+    "slugify_site_id",
     "to_deterministic_json",
     "to_utc_iso",
     "utc_now",

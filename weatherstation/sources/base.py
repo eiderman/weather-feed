@@ -62,6 +62,8 @@ class SourceContribution:
     air_quality: AirQualitySection | None = None
     nws_alerts: list[NWSAlertItem] | None = None
     nws_zones: dict[str, NWSZoneForecast] | None = None
+    resolved_nws_alert_zones: list[str] | None = None
+    resolved_nws_snow_zones: list[str] | None = None
     snowpack: SnowpackSection | None = None
     aurora: AuroraSection | None = None
     astronomy: AstronomySection | None = None

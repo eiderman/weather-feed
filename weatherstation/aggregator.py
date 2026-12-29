@@ -58,7 +58,7 @@ async def build_weather_snapshot(
         if (
             shared_nws is None
             and config.sources.nws.user_agent
-            and (config.sources.nws.enabled or config.sources.cwop.enabled)
+            and (config.sources.nws.is_enabled or config.sources.cwop.enabled)
         ):
             shared_nws = await stack.enter_async_context(
                 NWSClient(
@@ -89,6 +89,8 @@ async def build_weather_snapshot(
     air_quality: AirQualitySection | None = None
     nws_alerts: list[NWSAlertItem] = []
     nws_zones: dict[str, NWSZoneForecast] = {}
+    resolved_nws_alert_zones: list[str] | None = None
+    resolved_nws_snow_zones: list[str] | None = None
     snowpack: SnowpackSection | None = None
     aurora: AuroraSection | None = None
     astronomy: AstronomySection | None = None
@@ -110,6 +112,10 @@ async def build_weather_snapshot(
             nws_alerts = c.nws_alerts
         if c.nws_zones is not None:
             nws_zones = c.nws_zones
+        if c.resolved_nws_alert_zones is not None:
+            resolved_nws_alert_zones = c.resolved_nws_alert_zones
+        if c.resolved_nws_snow_zones is not None:
+            resolved_nws_snow_zones = c.resolved_nws_snow_zones
         if c.snowpack is not None:
             snowpack = c.snowpack
         if c.aurora is not None:
@@ -176,8 +182,16 @@ async def build_weather_snapshot(
             longitude=config.site.longitude,
             elevation=resolved_elevation_m,
             timezone=config.site.timezone,
-            nws_alert_zones=list(config.sources.nws.alert_zones),
-            nws_snow_zones=list(config.sources.nws.snow_zones),
+            nws_alert_zones=(
+                resolved_nws_alert_zones
+                if resolved_nws_alert_zones is not None
+                else list(config.sources.nws.alert_zones)
+            ),
+            nws_snow_zones=(
+                resolved_nws_snow_zones
+                if resolved_nws_snow_zones is not None
+                else list(config.sources.nws.snow_zones)
+            ),
             snotel_triplet=config.sources.snotel.triplet,
             cwop_station_id=config.sources.cwop.station_id,
             madis_station_id=config.sources.cwop.madis_station_id,

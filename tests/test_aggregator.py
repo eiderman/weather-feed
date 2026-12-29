@@ -930,3 +930,83 @@ def test_custom_source_adapter_composition_and_isolation() -> None:
     assert snap.source_status["custom_sensor"].status == "offline"
     assert snap.source_status["custom_sensor"].error == "sensor disconnected"
     assert snap.source_status["custom_ok"].status == "ok"
+
+
+def test_nws_lat_lon_auto_discovery_and_explicit_disable() -> None:
+    seattle_cfg = WeatherStationConfig.load(REPO_ROOT / "sites" / "seattle.json", env={})
+    assert seattle_cfg.site.slug == "seattle"
+    assert seattle_cfg.sources.nws.is_enabled is True
+    assert seattle_cfg.sources.nws.alert_zones == ()
+    assert seattle_cfg.sources.nws.snow_zones == ()
+
+    seen_paths: list[str] = []
+
+    def nws_auto_handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if request.url.path.startswith("/points/"):
+            return httpx.Response(
+                200,
+                json={
+                    "geometry": {"coordinates": [-122.3321, 47.6062]},
+                    "properties": {
+                        "gridId": "SEW",
+                        "gridX": 124,
+                        "gridY": 67,
+                        "forecast": "https://api.weather.gov/gridpoints/SEW/124,67/forecast",
+                        "forecastHourly": "https://api.weather.gov/gridpoints/SEW/124,67/forecast/hourly",
+                        "forecastGridData": "https://api.weather.gov/gridpoints/SEW/124,67",
+                        "forecastZone": "https://api.weather.gov/zones/forecast/WAZ558",
+                    },
+                },
+            )
+        if request.url.path == "/alerts/active" and request.url.params.get("zone") == "WAZ558":
+            return httpx.Response(200, json={"features": []})
+        if request.url.path == "/zones/forecast/WAZ558":
+            return httpx.Response(
+                200,
+                json={"properties": {"id": "WAZ558", "name": "Seattle and Vicinity", "forecastOffices": ["https://api.weather.gov/offices/SEW"]}},
+            )
+        if request.url.path == "/zones/forecast/WAZ558/forecast":
+            return httpx.Response(
+                200,
+                json={
+                    "properties": {
+                        "updated": "2026-12-27T17:00:00+00:00",
+                        "periods": [{"number": 1, "name": "Today", "detailedForecast": "Rain likely."}],
+                    }
+                },
+            )
+        raise AssertionError(f"Unexpected NWS path: {request.url}")
+
+    async def _run() -> WeatherSnapshot:
+        async with (
+            httpx.AsyncClient(transport=_mock_open_meteo_handler(snow_depth_m=0.0, temp_c=8.0)) as om_http,
+            httpx.AsyncClient(base_url="https://api.weather.gov", transport=httpx.MockTransport(nws_auto_handler)) as nws_http,
+            httpx.AsyncClient(transport=_mock_swpc_handler()) as swpc_http,
+        ):
+            return await build_weather_snapshot(
+                seattle_cfg,
+                clients=SourceClients(
+                    open_meteo=OpenMeteoClient(client=om_http, max_retries=0),
+                    nws=NWSClient("(test, test@example.com)", client=nws_http, max_retries=0),
+                    swpc=SWPCClient(client=swpc_http, max_retries=0),
+                ),
+                now=FIXED_NOW,
+            )
+
+    snap = asyncio.run(_run())
+    assert any(p.startswith("/points/") for p in seen_paths)
+    assert snap.source_status["nws"].status == "ok"
+    assert snap.location.nws_alert_zones == ["WAZ558"]
+    assert snap.location.nws_snow_zones == ["WAZ558"]
+    assert "WAZ558" in snap.forecast.nws_zones
+
+    # Explicit enabled=False overrides configured zones
+    disabled_nws = seattle_cfg.model_copy(
+        update={
+            "sources": seattle_cfg.sources.model_copy(
+                update={"nws": NWSSourceConfig(enabled=False, alert_zones=("WAZ558",))}
+            )
+        }
+    )
+    assert disabled_nws.sources.nws.is_enabled is False
