@@ -1,56 +1,74 @@
-# Raspberry Pi Zero 2 W Deployment Guide
+# Raspberry Pi Deployment Guide
 
-Concise setup guide for running the hourly `weatherstation.publish` collector on a **Raspberry Pi Zero 2 W** (512 MB RAM) and publishing `weather.json` to `eiderman/blewett_weather` (GitHub Pages).
+How to run `weatherstation publish` unattended on a **Raspberry Pi Zero 2 W** (512 MB RAM)—either writing straight to disk for an on-device display (like an Inky e-paper screen) or pushing to a public GitHub Pages repo.
 
 ## 1. OS & Hardware Notes
 
-- **Use 64-bit Raspberry Pi OS Lite (`aarch64` / Bookworm or Trixie, Python 3.10–3.13+).** Prebuilt `pydantic-core` wheels are published for `manylinux_aarch64`, avoiding slow/OOM Rust builds on 512 MB RAM.
-- **Keep SD writes and memory lean:**
-  - Use `SNOTEL_DURATION=daily` (default) so the local SNOTEL historical SQLite database stays ~14–15 MB instead of ~420 MB for hourly history.
-  - The publisher writes `weather.json` atomically (`tmp` + `os.replace`) and uses an exclusive non-blocking `flock` lockfile to prevent overlapping runs.
-  - Ensure at least 512 MB of swap is configured if installing Python packages for the first time.
+- **Use 64-bit Raspberry Pi OS Lite (`aarch64`, Bookworm or Trixie, Python 3.10–3.13+).** Prebuilt `pydantic-core` wheels exist for `manylinux_aarch64`, which spares a 512 MB board from trying to compile Rust in swap.
+- **Be kind to the SD card:**
+  - Leave `WEATHERSTATION_SOURCES__SNOTEL__DURATION=daily` at its default. Forty-plus years of daily SNOTEL history fits in ~15 MB; hourly history swells past 400 MB.
+  - Every JSON write goes through a temp file, `fsync`, and `os.replace`, and a non-blocking `flock` lockfile stops slow runs from piling up.
+  - Keep at least 512 MB of swap enabled during the first install.
 
-## 2. Quick Build & Install (`deploy/install.sh`)
+## 2. Clone & Pick Your Sites
 
 ```bash
 sudo apt-get update && sudo apt-get install -y git curl python3-venv
-# Optional (faster installs): install uv
+# Optional (faster installs): uv
 curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.local/bin/env
 
 git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
 cd ~/weatherstation
-
-# Preview what will be built and rendered for $USER (no changes made):
-./deploy/install.sh --dry-run
-
-# Build .venv (uses system Python, e.g. 3.13), generate deploy/.env,
-# bootstrap the DAILY SNOTEL SQLite DB, and install + enable the hourly systemd timer:
-./deploy/install.sh \
-  --user-agent "(old-blewett-weatherstation, you@example.com)" \
-  --bootstrap-snotel
 ```
 
-Useful `deploy/install.sh` flags (run `./deploy/install.sh --help` for the full list):
-- `--user USER` / `--group GROUP` — override target account (defaults to `$SUDO_USER` or `$USER`).
-- `--python BIN_OR_VER` — pick a specific Python binary/version (defaults to system `python3` / `uv` default; never hardcodes 3.12).
-- `--systemd system|user|none` — install system units in `/etc/systemd/system` (default), rootless user units in `~/.config/systemd/user`, or skip systemd.
-- `--cadence hourly|15min` — switch between hourly (default) and 15-minute (`--skip-if-unchanged --heartbeat-minutes 60`).
-- `--dev` — also install `pytest`.
-- `--no-enable` / `--no-push` — install without enabling the timer or without `--push`.
+Running **multiple locations**? Symlink just the configs you want into a dedicated directory so `sites/example.json` doesn't hitch a ride:
 
-## 3. Dedicated Public GitHub Pages Repo & Deploy Key
+```bash
+mkdir -p ~/weatherstation-data/sites
+ln -sf ~/weatherstation/sites/old_blewett_pass.json ~/weatherstation-data/sites/old_blewett_pass.json
+ln -sf ~/weatherstation/sites/seattle.json ~/weatherstation-data/sites/seattle.json
+```
 
-Publish `weather.json` to `eiderman/blewett_weather` (`git@github.com:eiderman/blewett_weather.git`), which also serves the static web client on GitHub Pages (keeping hourly data commits out of the source code repo and making `./weather.json` same-origin with zero CORS issues):
+---
 
-1. Enable GitHub Pages on `eiderman/blewett_weather` from the `main` branch root.
-2. Generate an SSH deploy key on the Pi (no passphrase):
+## 3. Pick a Deployment Mode
+
+### Option A: Local-Only Install (Inky Pi / On-Device Renderer)
+
+If the same Pi fetches the weather and draws it onto a Pimoroni Inky screen or serves it locally, skip Git entirely. No deploy key, no remote repo, no commit churn—just fresh, atomically replaced JSON waiting on disk whenever your renderer wakes up.
+
+```bash
+# Single site -> ~/weatherstation-data/weather.json
+./deploy/install.sh \
+  --local-only \
+  --config "$HOME/weatherstation/sites/seattle.json" \
+  --user-agent "(my-inky-pi, you@example.com)"
+
+# Multi-site -> ~/weatherstation-data/weather/<slug>.json + index.json
+./deploy/install.sh \
+  --local-only \
+  --config-dir "$HOME/weatherstation-data/sites" \
+  --output-dir "$HOME/weatherstation-data/weather" \
+  --user-agent "(my-inky-pi, you@example.com)"
+```
+
+`--local-only` omits `WEATHERSTATION_PUBLISH__GIT__*` from `deploy/.env` and wires the systemd service to `weatherstation publish --no-git`.
+
+### Option B: Publish to Git (GitHub Pages / Static Clients)
+
+To feed static web or mobile clients without running a server, publish into a dedicated public GitHub Pages repo. Data commits stay out of your source repo, `./weather.json` (or `./weather/index.json`) loads same-origin with zero CORS fuss, and `publish` only stages the files it wrote.
+
+#### 1. Set up the Pages repo and SSH deploy key
+
+1. Enable GitHub Pages on your public data repo (e.g. `<you>/weather-pages`) from the `main` branch root.
+2. Generate a passphrase-free SSH deploy key on the Pi:
    ```bash
    ssh-keygen -t ed25519 -C "pi-weatherstation-deploy" -f ~/.ssh/weatherstation_deploy -N ""
    cat ~/.ssh/weatherstation_deploy.pub
    ```
-3. Add the public key to `eiderman/blewett_weather` under **Settings -> Deploy keys** with **Allow write access** checked.
-4. Configure `~/.ssh/config` on the Pi (if using a dedicated deploy key):
+3. Add that public key to the data repo under **Settings -> Deploy keys** with **Allow write access** checked.
+4. Point SSH at the key in `~/.ssh/config`:
    ```sshconfig
    Host github.com
      HostName github.com
@@ -58,43 +76,67 @@ Publish `weather.json` to `eiderman/blewett_weather` (`git@github.com:eiderman/b
      IdentityFile ~/.ssh/weatherstation_deploy
      IdentitiesOnly yes
    ```
-5. Clone the Pages repo, set commit identity, and enable `core.fsync` to protect against SD-card corruption on power loss:
+5. Clone the repo, set a bot identity, and turn on `core.fsync` so an untimely power cut doesn't leave a scrambled `.git` directory:
    ```bash
-   git clone git@github.com:eiderman/blewett_weather.git ~/blewett_weather
-   git -C ~/blewett_weather config user.name "WeatherStation Pi"
-   git -C ~/blewett_weather config user.email "weatherstation-bot@users.noreply.github.com"
-   git -C ~/blewett_weather config core.fsync all
+   git clone git@github.com:<you>/weather-pages.git ~/weather-pages
+   git -C ~/weather-pages config user.name "WeatherStation Pi"
+   git -C ~/weather-pages config user.email "weatherstation-bot@users.noreply.github.com"
+   git -C ~/weather-pages config core.fsync all
    ```
+
+#### 2. Run `deploy/install.sh`
+
+```bash
+# Single site -> ~/weather-pages/weather.json
+./deploy/install.sh \
+  --config "$HOME/weatherstation/sites/old_blewett_pass.json" \
+  --git-repo-dir "$HOME/weather-pages" \
+  --user-agent "(my-weatherstation, you@example.com)" \
+  --bootstrap-snotel
+
+# Multi-site -> ~/weather-pages/weather/<slug>.json + index.json (one commit per run)
+./deploy/install.sh \
+  --config-dir "$HOME/weatherstation-data/sites" \
+  --git-repo-dir "$HOME/weather-pages" \
+  --output-dir "$HOME/weather-pages/weather" \
+  --user-agent "(my-weatherstation, you@example.com)" \
+  --bootstrap-snotel
+```
+
+Handy `deploy/install.sh` flags (`--help` lists them all):
+- `--dry-run` — print the planned commands, `deploy/.env`, and rendered systemd units without touching disk.
+- `--cadence hourly|15min` — hourly by default, or every 15 minutes with `--skip-if-unchanged --heartbeat-minutes 60`.
+- `--no-push` — commit locally without pushing.
+- `--systemd system|user|none` — system units in `/etc/systemd/system` (default), rootless user units in `~/.config/systemd/user`, or no systemd at all.
+- `--user USER` / `--group GROUP` / `--python BIN_OR_VER` — override the target account or Python interpreter.
+
+---
 
 ## 4. Smoke Test & Verify `systemd`
 
 ```bash
 cd ~/weatherstation
-
-# Dry run (collects live data without writing files or touching Git)
 set -a && source deploy/.env && set +a
-.venv/bin/python -m weatherstation.publish --dry-run
 
-# First real write, commit, and push
-.venv/bin/python -m weatherstation.publish --push
+# Dry run (fetches live data without writing files or touching Git)
+.venv/bin/weatherstation publish --dry-run
 
-# Verify systemd timer & trigger an immediate run
-systemctl list-timers weatherstation-collect.timer
+# Trigger a real run via systemd and read the logs
 sudo systemctl start weatherstation-collect.service
 journalctl -u weatherstation-collect.service -n 50 --no-pager
+systemctl list-timers weatherstation-collect.timer
 ```
 
-*(If `systemctl start` fails with `result 'resources'`, run `journalctl -xeu weatherstation-collect.service` — this usually means `EnvironmentFile=` in the unit points to a missing path; re-run `./deploy/install.sh` to re-render the unit for your current user and checkout path.)*
-
-*(Prefer cron over `systemd`? See `deploy/crontab.example`.)*
+*(Prefer `cron`? See [deploy/crontab.example](crontab.example).)*
 
 ## 5. Forecast Verification Report (Optional)
 
-When `VERIFICATION_DB_PATH` is set in `deploy/.env`, each hourly run appends issued Open-Meteo and NWS forecasts alongside CWOP/SNOTEL ground-truth observations into a local append-only SQLite WAL database (zero indexes on the Pi, never committed to Git, and any logging error never blocks publishing `weather.json`). Inspect accuracy over the last 90 days at any time:
+When `WEATHERSTATION_PUBLISH__VERIFICATION_DB_PATH` is set in `deploy/.env`, every publish run quietly logs Open-Meteo and NWS forecasts alongside CWOP and SNOTEL ground truth in a local SQLite WAL file. It stays out of Git, and a broken disk write never blocks publishing. Check who has been lying less over the last 90 days:
 
 ```bash
-~/weatherstation/.venv/bin/python -m weatherstation.verification_log \
-  --db "$HOME/weatherstation-data/forecast_verification.sqlite" --days 90
+~/weatherstation/.venv/bin/weatherstation verify \
+  --db "$HOME/weatherstation-data/forecast_verification.sqlite" \
+  --days 90
 ```
 
-For the full SQLite schema, safe Pi export steps, workstation indexing, and ad-hoc SQL analysis queries, see [deploy/VERIFICATION_LOG.md](VERIFICATION_LOG.md).
+Add `--site <slug>` to slice a multi-site archive. See [deploy/VERIFICATION_LOG.md](VERIFICATION_LOG.md) for the schema, safe export, and SQL recipes.
