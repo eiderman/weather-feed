@@ -15,7 +15,7 @@ Requires **Python 3.10+**.
 ### Manual install
 
 ```bash
-git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
+git clone https://github.com/eiderman/weather-feed.git ~/weatherstation
 cd ~/weatherstation
 uv venv .venv
 uv pip install --python .venv/bin/python -e ".[dev]"

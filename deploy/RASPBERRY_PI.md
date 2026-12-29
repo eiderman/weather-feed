@@ -18,7 +18,7 @@ sudo apt-get update && sudo apt-get install -y git curl python3-venv
 curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.local/bin/env
 
-git clone https://github.com/eiderman/weatherstation.git ~/weatherstation
+git clone https://github.com/eiderman/weather-feed.git ~/weatherstation
 cd ~/weatherstation
 ```
 
