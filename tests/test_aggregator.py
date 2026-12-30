@@ -461,10 +461,9 @@ def test_full_mocked_aggregation_and_byte_stability(caplog: pytest.LogCaptureFix
     assert set(snap1.forecast.nws_zones.keys()) == {"WAZ048", "WAZ522"}
     assert snap1.forecast.nws_zones["WAZ522"].periods[0].snow_level_in_focus is True
 
-    # Synthetic alerts engine wired end-to-end (daytime aurora skipped; 22 mph gusts trigger wind info alert)
-    assert [a.id for a in snap1.alerts.synthetic] == ["wind-gusts"]
-    assert snap1.alerts.synthetic[0].severity == "info"
-    assert snap1.alerts.synthetic[0].metrics["peak_gust_mph"] == 22
+    # Synthetic alerts engine wired end-to-end: daytime aurora skipped, and the overlapping
+    # NWS Winter Weather Advisory suppresses the synthetic wind-gusts hazard alert.
+    assert snap1.alerts.synthetic == []
 
     # Open-Meteo hourly filtered from current hour (18:00Z = 10:00 PST), daily filtered from today
     assert [pt.time_utc for pt in snap1.forecast.open_meteo_hourly] == [

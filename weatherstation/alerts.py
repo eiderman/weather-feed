@@ -108,6 +108,35 @@ def _intervals_overlap(start_a: datetime, end_a: datetime, start_b: datetime, en
     return start_a < end_b and end_a > start_b
 
 
+def _nws_alert_overlaps(nws_alert: NWSAlertItem, start: datetime | None, end: datetime | None) -> bool:
+    """Return True if an NWS alert's active interval overlaps [start, end)."""
+    nws_start = (
+        _parse_utc(nws_alert.onset_utc)
+        or _parse_utc(nws_alert.effective_utc)
+        or _parse_utc(nws_alert.sent_utc)
+    )
+    nws_end = _parse_utc(nws_alert.ends_utc) or _parse_utc(nws_alert.expires_utc)
+
+    if start is not None and end is not None and end <= start:
+        return False
+    if nws_start is not None and nws_end is not None and nws_end <= nws_start:
+        return False
+    if nws_start is not None and end is not None and nws_start >= end:
+        return False
+    if nws_end is not None and start is not None and nws_end <= start:
+        return False
+    return True
+
+
+def _is_suppressed_by_nws(alert: SyntheticAlert, nws_alerts: Sequence[NWSAlertItem]) -> bool:
+    """Suppress synthetic weather (hazard) alerts that overlap any official NWS alert."""
+    if alert.tone != "hazard" or not nws_alerts:
+        return False
+    start = _parse_utc(alert.valid_from_utc)
+    end = _parse_utc(alert.valid_until_utc)
+    return any(_nws_alert_overlaps(nws_alert, start, end) for nws_alert in nws_alerts)
+
+
 def _nighttime_cloud_cover(
     hourly: Sequence[HourlyForecastItem],
     darkness: DarknessWindowItem,
@@ -549,12 +578,12 @@ def evaluate_heat_solar_alert(
             )
             if pt_hot:
                 last_hot_dt = pt_time
-            elif pt_time >= valid_from_dt:
-                # First safe hour ends the closed-open interval [valid_from, first_safe)
+            elif pt_time > valid_from_dt:
+                # First safe hour after alert onset ends [valid_from, first_safe)
                 valid_until_utc = to_utc_iso(pt_time)
                 break
         else:
-            if last_hot_dt is not None:
+            if last_hot_dt is not None and last_hot_dt >= valid_from_dt:
                 valid_until_utc = _valid_until_after_hour(last_hot_dt)
 
     return SyntheticAlert(
@@ -648,13 +677,8 @@ def evaluate_wind_gust_alert(
 ) -> SyntheticAlert | None:
     """Evaluate Wind Gust alert (20+ mph info -> 25+ mph advisory -> 35+ mph warning).
 
-    Suppressed whenever an active NWS weather warning or wind alert is already present.
+    Suppressed whenever an official NWS alert overlaps the gust window.
     """
-    for nws_alert in nws_alerts:
-        event_lower = (nws_alert.event or "").lower()
-        if "warning" in event_lower or "wind" in event_lower:
-            return None
-
     window_end = now_utc + timedelta(hours=thresholds.wind_gust_lookahead_hours)
     peak_gust_mps: float | None = None
     peak_time_utc: str | None = None
@@ -711,7 +735,7 @@ def evaluate_wind_gust_alert(
     if current.wind.gusts is not None:
         metrics["current_gust_mps"] = round_opt(current.wind.gusts, 1)
 
-    return SyntheticAlert(
+    alert = SyntheticAlert(
         id="wind-gusts",
         category="wind",
         severity=severity,
@@ -722,6 +746,9 @@ def evaluate_wind_gust_alert(
         valid_until_utc=valid_until_utc,
         metrics=metrics,
     )
+    if _is_suppressed_by_nws(alert, nws_alerts):
+        return None
+    return alert
 
 
 @dataclass(frozen=True, slots=True)
@@ -832,6 +859,7 @@ def evaluate_synthetic_alerts(
     for rule in rules:
         results.extend(rule(ctx))
 
+    results = [item for item in results if not _is_suppressed_by_nws(item, nws_alerts)]
     results.sort(key=lambda item: (_SEVERITY_RANK.get(item.severity, 99), item.category, item.id))
     return results
 

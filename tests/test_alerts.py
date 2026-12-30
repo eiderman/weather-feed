@@ -518,6 +518,27 @@ def test_heat_solar_closed_open_until_first_safe_hour() -> None:
     assert alert.valid_until_utc == "2026-07-15T23:00:00Z"
 
 
+def test_heat_solar_never_produces_zero_length_interval() -> None:
+    current = CurrentConditions(
+        apparent_temperature=ResolvedMetric(value=34.0, source="open_meteo"),
+        temperature=ResolvedMetric(value=29.0, source="open_meteo"),
+        uv_index=8.5,
+    )
+    forecast = ForecastSection(
+        open_meteo_hourly=[
+            HourlyForecastItem(time_utc="2026-07-15T21:00:00Z"),
+        ]
+    )
+    alert = evaluate_heat_solar_alert(
+        current=current,
+        generated_at_utc="2026-07-15T21:00:00Z",
+        forecast=forecast,
+    )
+    assert alert is not None
+    assert alert.valid_from_utc == "2026-07-15T21:00:00Z"
+    assert alert.valid_until_utc == "2026-07-15T22:00:00Z"
+
+
 # ---------------------------------------------------------------------------
 # 4. Wildfire Smoke / Air Quality
 # ---------------------------------------------------------------------------
@@ -572,6 +593,7 @@ def test_air_quality_none_safe_noop() -> None:
         ("hourly_gust_36mph_warning", 5.0, 16.1, [], "warning"),
         ("suppressed_by_nws_wind_advisory", 16.5, 17.0, ["Wind Advisory"], None),
         ("suppressed_by_nws_weather_warning", 16.5, 17.0, ["Winter Storm Warning"], None),
+        ("suppressed_by_nws_winter_storm_watch", 16.5, 17.0, ["Winter Storm Watch"], None),
     ],
 )
 def test_wind_gust_alert_rules(
@@ -682,6 +704,107 @@ def test_deterministic_sorting_and_snapshot_helper() -> None:
         now_utc=NIGHT_NOW,
     )
     assert alerts == direct
+
+
+def test_nws_overlap_suppresses_weather_hazards_but_keeps_astronomy() -> None:
+    nws_alerts = [
+        NWSAlertItem(
+            id="nws-winter-watch",
+            event="Winter Storm Watch",
+            onset_utc="2026-12-28T04:30:00Z",
+            ends_utc="2026-12-28T10:00:00Z",
+        )
+    ]
+    alerts = evaluate_synthetic_alerts(
+        current=CurrentConditions(
+            apparent_temperature=ResolvedMetric(value=33.0, source="open_meteo"),
+            temperature=ResolvedMetric(value=28.0, source="open_meteo"),
+            uv_index=8.5,
+            wind=ResolvedWind(speed=5.0, gusts=16.5, source="open_meteo"),
+        ),
+        forecast=ForecastSection(
+            open_meteo_hourly=[
+                HourlyForecastItem(
+                    time_utc="2026-12-28T04:00:00Z",
+                    cloud_cover=10.0,
+                    wind_gusts=16.5,
+                    apparent_temperature=33.0,
+                    temperature=28.0,
+                    uv_index=8.5,
+                ),
+                HourlyForecastItem(
+                    time_utc="2026-12-28T05:00:00Z",
+                    cloud_cover=10.0,
+                    wind_gusts=16.5,
+                    apparent_temperature=33.0,
+                    temperature=28.0,
+                    uv_index=8.5,
+                ),
+            ],
+        ),
+        nws_alerts=nws_alerts,
+        air_quality=AirQualitySection(observed_at_utc="2026-12-28T04:00:00Z", us_aqi=160.0, pm2_5=65.0),
+        aurora=_make_aurora(observed_kp=6.5),
+        astronomy=_make_astronomy(
+            moon_pct=15.0,
+            showers=[_make_shower(code="GEM", name="Geminids", zhr=120, peak_overlaps_darkness=True)],
+        ),
+        generated_at_utc="2026-12-28T04:00:00Z",
+        now_utc=NIGHT_NOW,
+    )
+    assert [a.id for a in alerts] == ["aurora-viewing", "meteor-shower-gem"]
+
+
+def test_non_overlapping_nws_alert_does_not_suppress_wind() -> None:
+    now = datetime(2026, 12, 27, 20, 0, tzinfo=timezone.utc)
+    current = CurrentConditions(
+        temperature=ResolvedMetric(value=-1.0, source="snotel"),
+        wind=ResolvedWind(speed=5.0, gusts=4.0, source="open_meteo"),
+    )
+    # Gust window is [21:00Z, 22:00Z)
+    forecast = ForecastSection(
+        open_meteo_hourly=[
+            HourlyForecastItem(time_utc="2026-12-27T21:00:00Z", wind_gusts=16.5, temperature=-1.0),
+        ]
+    )
+    # Adjacent NWS alert starting right when gust window ends does not overlap.
+    nws_after = [
+        NWSAlertItem(
+            id="nws-after",
+            event="Winter Storm Warning",
+            onset_utc="2026-12-27T22:00:00Z",
+            ends_utc="2026-12-28T06:00:00Z",
+        )
+    ]
+    alert = evaluate_wind_gust_alert(
+        current=current,
+        forecast=forecast,
+        nws_alerts=nws_after,
+        now_utc=now,
+        generated_at_utc="2026-12-27T20:00:00Z",
+    )
+    assert alert is not None
+    assert alert.severity == "warning"
+
+    # NWS alert overlapping by 30 minutes suppresses.
+    nws_overlap = [
+        NWSAlertItem(
+            id="nws-overlap",
+            event="Winter Storm Watch",
+            onset_utc="2026-12-27T21:30:00Z",
+            ends_utc="2026-12-28T06:00:00Z",
+        )
+    ]
+    assert (
+        evaluate_wind_gust_alert(
+            current=current,
+            forecast=forecast,
+            nws_alerts=nws_overlap,
+            now_utc=now,
+            generated_at_utc="2026-12-27T20:00:00Z",
+        )
+        is None
+    )
 
 
 def test_two_night_alert_lookahead_uses_cloud_cover() -> None:
