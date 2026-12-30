@@ -17,6 +17,7 @@ from .http import per_attempt_timeout
 from .resolve import resolve_current_conditions
 from .schema import (
     AlertsSection,
+    AuroraVisibilityThresholds,
     ForecastSection,
     LocationInfo,
     SnapshotMeta,
@@ -97,16 +98,29 @@ async def build_weather_snapshot(
         open_meteo_hourly=merged.open_meteo_hourly or [],
         open_meteo_daily=merged.open_meteo_daily or [],
     )
+    alert_thresholds = config.alerts.for_latitude(config.site.latitude)
+    aurora = merged.aurora
+    if aurora is not None:
+        aurora = aurora.model_copy(
+            update={
+                "visibility_thresholds": AuroraVisibilityThresholds(
+                    kp_min=alert_thresholds.aurora_kp_min,
+                    kp_prime_min=alert_thresholds.aurora_prime_kp_min,
+                    g_scale_min=alert_thresholds.aurora_g_scale_min,
+                    g_scale_prime_min=alert_thresholds.aurora_prime_g_scale_min,
+                )
+            }
+        )
     synthetic_alerts = evaluate_synthetic_alerts(
         current=current,
         forecast=forecast,
         nws_alerts=nws_alerts,
         air_quality=merged.air_quality,
-        aurora=merged.aurora,
+        aurora=aurora,
         astronomy=merged.astronomy,
         generated_at_utc=generated_at_utc,
         now_utc=now_utc,
-        thresholds=config.alerts,
+        thresholds=alert_thresholds,
     )
 
     resolved_elevation_m = (
@@ -145,7 +159,7 @@ async def build_weather_snapshot(
         forecast=forecast,
         snowpack=merged.snowpack,
         air_quality=merged.air_quality,
-        aurora=merged.aurora,
+        aurora=aurora,
         astronomy=merged.astronomy,
         mountain_pass=None,
     )

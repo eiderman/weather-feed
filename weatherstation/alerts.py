@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -44,6 +45,25 @@ _GEOMAGNETIC_ALERT_KEYWORDS: tuple[str, ...] = (
 )
 
 
+# Reference: Kp 5 is the minimum for a visible horizon glow at ~47.35°N (Blewett Pass, WA).
+# The auroral oval's visibility line moves ~2° of latitude per Kp step (NOAA Kp chart,
+# North American longitudes, where geomagnetic latitude exceeds geographic).
+_AURORA_REF_LATITUDE = 47.35
+_AURORA_REF_KP = 5.0
+_AURORA_DEG_PER_KP = 2.0
+
+
+def aurora_kp_min_for_latitude(latitude: float) -> float:
+    """Approximate minimum Kp for a visible aurora at a (northern-hemisphere) latitude."""
+    kp = _AURORA_REF_KP + (_AURORA_REF_LATITUDE - abs(latitude)) / _AURORA_DEG_PER_KP
+    return round(min(9.0, max(1.0, kp)) * 2) / 2
+
+
+def _g_scale_for_kp(kp: float) -> int:
+    """NOAA G-scale for a Kp value (G1=Kp5 ... G5=Kp9); at least G1."""
+    return max(1, min(5, int(kp) - 4))
+
+
 class AlertThresholds(BaseModel):
     """Centralized thresholds for all synthetic alert rules (canonical metric units)."""
 
@@ -56,6 +76,9 @@ class AlertThresholds(BaseModel):
     aurora_kp_min: float = 5.0
     aurora_ovation_overhead_min: int = 15
     aurora_ovation_north_min: int = 35
+    # When OVATION (site-specific, ~30 min ahead) is available and both its overhead and
+    # north-horizon probabilities are below this %, it overrides current Kp/G/Bz triggers.
+    aurora_ovation_gate_min: int = 10
     aurora_g_scale_min: int = 1
     aurora_bz_max_nt: float = -7.0
     aurora_max_cloud_cover_pct: float = 40.0
@@ -66,6 +89,21 @@ class AlertThresholds(BaseModel):
     aurora_prime_ovation_north_min: int = 55
     aurora_prime_g_scale_min: int = 2
     aurora_prime_bz_max_nt: float = -10.0
+
+    def for_latitude(self, latitude: float) -> "AlertThresholds":
+        """Return thresholds with aurora Kp/G minimums scaled to the site latitude.
+
+        Fields set explicitly (config/env) are left untouched; the rest are derived.
+        """
+        kp_min = aurora_kp_min_for_latitude(latitude)
+        derived = {
+            "aurora_kp_min": kp_min,
+            "aurora_prime_kp_min": min(9.0, kp_min + 1.0),
+            "aurora_g_scale_min": _g_scale_for_kp(kp_min),
+            "aurora_prime_g_scale_min": _g_scale_for_kp(min(9.0, kp_min + 1.0)),
+        }
+        update = {k: v for k, v in derived.items() if k not in self.model_fields_set}
+        return self.model_copy(update=update)
 
     # 2. Meteor Shower Viewing Opportunity
     meteor_min_zhr: int = 20
@@ -179,6 +217,20 @@ def _candidate_darkness_windows(
     return []
 
 
+# OVATION nowcast looks roughly this far ahead.
+_OVATION_HORIZON = timedelta(minutes=30)
+
+_SWPC_G_RE = re.compile(r"\bG([1-5])\b")
+_SWPC_K_RE = re.compile(r"K-INDEX OF ([0-9])")
+
+
+def _swpc_alert_g_level(text: str) -> int | None:
+    """Highest NOAA G level implied by SWPC alert text (G-category or K-index), else None."""
+    levels = [int(m) for m in _SWPC_G_RE.findall(text)]
+    levels += [int(m) - 4 for m in _SWPC_K_RE.findall(text)]
+    return max(levels) if levels else None
+
+
 def _evaluate_aurora_for_window(
     *,
     aurora: AuroraSection,
@@ -205,14 +257,34 @@ def _evaluate_aurora_for_window(
     bz_nt: float | None = None
 
     # Real-time activity only counts for viewing when it is currently dark.
+    # OVATION is the most location-specific signal. If it reports a quiet sky for this
+    # site right now, planetary indices (Kp/G/Bz) do not apply to the current moment.
+    ovation_quiet = False
+    if aurora.ovation is not None:
+        probs = [
+            aurora.ovation.overhead_probability,
+            aurora.ovation.north_horizon_max_probability,
+        ]
+        if any(p is not None for p in probs):
+            ovation_quiet = all((p or 0) < thresholds.aurora_ovation_gate_min for p in probs)
+    index_triggers_apply = not ovation_quiet
+
     if is_currently_dark:
-        if aurora.observed_kp is not None and aurora.observed_kp >= thresholds.aurora_kp_min:
+        if (
+            index_triggers_apply
+            and aurora.observed_kp is not None
+            and aurora.observed_kp >= thresholds.aurora_kp_min
+        ):
             best_kp = aurora.observed_kp
             triggers.append(f"observed Kp {aurora.observed_kp:.1f}")
             if aurora.observed_kp >= thresholds.aurora_prime_kp_min:
                 strong_activity = True
 
-        if aurora.current_g_scale is not None and aurora.current_g_scale >= thresholds.aurora_g_scale_min:
+        if (
+            index_triggers_apply
+            and aurora.current_g_scale is not None
+            and aurora.current_g_scale >= thresholds.aurora_g_scale_min
+        ):
             best_g_scale = aurora.current_g_scale
             triggers.append(f"G{aurora.current_g_scale} geomagnetic storm")
             if aurora.current_g_scale >= thresholds.aurora_prime_g_scale_min:
@@ -234,7 +306,7 @@ def _evaluate_aurora_for_window(
                 if ov.north_horizon_max_probability >= thresholds.aurora_prime_ovation_north_min:
                     strong_activity = True
 
-        if aurora.solar_wind is not None and aurora.solar_wind.bz_gsm_nt is not None:
+        if index_triggers_apply and aurora.solar_wind is not None and aurora.solar_wind.bz_gsm_nt is not None:
             bz = aurora.solar_wind.bz_gsm_nt
             if bz <= thresholds.aurora_bz_max_nt:
                 bz_nt = bz
@@ -249,6 +321,8 @@ def _evaluate_aurora_for_window(
         if pt_start is None:
             continue
         pt_end = pt_start + timedelta(hours=3)
+        if is_currently_dark and ovation_quiet and pt_end <= now_utc + _OVATION_HORIZON:
+            continue  # Block lies within OVATION's range, which says quiet.
         if _intervals_overlap(pt_start, pt_end, dark_start, dark_end) and pt.kp >= thresholds.aurora_kp_min:
             forecast_dark_kps.append(pt.kp)
     if forecast_dark_kps:
@@ -265,6 +339,9 @@ def _evaluate_aurora_for_window(
         combined_text = f"{swpc_alert.headline} {swpc_alert.message}".upper()
         if not any(kw in combined_text for kw in _GEOMAGNETIC_ALERT_KEYWORDS):
             continue
+        alert_g = _swpc_alert_g_level(combined_text)
+        if alert_g is not None and alert_g < thresholds.aurora_g_scale_min:
+            continue  # Too weak to reach this latitude.
         a_from = _parse_utc(swpc_alert.valid_from_utc)
         a_to = _parse_utc(swpc_alert.valid_to_utc)
         overlaps = False
@@ -280,10 +357,10 @@ def _evaluate_aurora_for_window(
                 overlaps = (dark_start - timedelta(hours=24)) <= issued <= dark_end
         if overlaps:
             matching_swpc_alerts.append(swpc_alert.headline)
-            if any(scale in combined_text for scale in ("G2", "G3", "G4", "G5")):
+            if alert_g is not None and alert_g >= thresholds.aurora_prime_g_scale_min:
                 strong_activity = True
-                if best_g_scale is None or best_g_scale < 2:
-                    best_g_scale = 2
+                if best_g_scale is None or best_g_scale < alert_g:
+                    best_g_scale = alert_g
     if matching_swpc_alerts:
         triggers.append(f"SWPC alert ({matching_swpc_alerts[0]})")
 

@@ -378,6 +378,15 @@ class SolarWindItem(_SnapshotModel):
     source: str | None = None
 
 
+class AuroraVisibilityThresholds(_SnapshotModel):
+    """Latitude-adjusted minimum geomagnetic activity for a visible aurora at the site."""
+
+    kp_min: float
+    kp_prime_min: float
+    g_scale_min: int
+    g_scale_prime_min: int
+
+
 class AuroraSection(_SnapshotModel):
     """Aggregated aurora and geomagnetic snapshot from NOAA SWPC."""
 
@@ -391,6 +400,7 @@ class AuroraSection(_SnapshotModel):
     kp_forecast: list[KpForecastItem] = Field(default_factory=list)
     active_alerts: list[GeomagneticAlertItem] = Field(default_factory=list)
     ovation: OvationSummaryItem | None = None
+    visibility_thresholds: AuroraVisibilityThresholds | None = None
     solar_wind: SolarWindItem | None = None
     feed_errors: dict[str, str] = Field(default_factory=dict)
 

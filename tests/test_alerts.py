@@ -212,6 +212,25 @@ def _make_aurora(
         ),
         # Non-trigger boundaries
         (
+            "swpc_k_index_4_warning_too_weak_for_latitude",
+            _make_aurora(
+                active_alerts=[
+                    GeomagneticAlertItem(
+                        product_id="WARK04",
+                        issue_time_utc="2026-12-27T18:00:00Z",
+                        headline="Geomagnetic K-index of 4 expected",
+                        message="WARNING: Geomagnetic K-index of 4 expected.",
+                        valid_from_utc="2026-12-28T00:00:00Z",
+                        valid_to_utc="2026-12-28T12:00:00Z",
+                    )
+                ]
+            ),
+            10.0,
+            15.0,
+            DAY_NOW,
+            None,
+        ),
+        (
             "high_kp_during_daylight_no_forecast_overlap",
             _make_aurora(observed_kp=7.0, overhead_prob=50, north_prob=80, bz_nt=-15.0, current_g_scale=3),
             0.0,
@@ -897,3 +916,62 @@ def test_two_night_alert_lookahead_uses_cloud_cover() -> None:
         )
         == []
     )
+
+
+@pytest.mark.parametrize(
+    ("latitude", "kp_min"),
+    [(47.35, 5.0), (45.0, 6.0), (40.0, 8.5), (60.0, 1.0), (30.0, 9.0), (-47.35, 5.0)],
+)
+def test_aurora_kp_min_scales_with_latitude(latitude, kp_min):
+    from weatherstation.alerts import aurora_kp_min_for_latitude
+
+    assert aurora_kp_min_for_latitude(latitude) == kp_min
+
+
+def test_for_latitude_derives_unset_and_preserves_explicit():
+    from weatherstation.alerts import AlertThresholds
+
+    derived = AlertThresholds().for_latitude(40.0)
+    assert (derived.aurora_kp_min, derived.aurora_prime_kp_min) == (8.5, 9.0)
+    assert derived.aurora_g_scale_min == 4
+
+    explicit = AlertThresholds(aurora_kp_min=4.0).for_latitude(40.0)
+    assert explicit.aurora_kp_min == 4.0
+    assert explicit.aurora_prime_kp_min == 9.0
+
+
+def test_quiet_ovation_overrides_current_indices_but_not_ovation_or_unknown() -> None:
+    def alert(aurora: AuroraSection):
+        return evaluate_aurora_alert(
+            aurora=aurora,
+            astronomy=_make_astronomy(),
+            forecast=_make_night_forecast(cloud_cover=10.0),
+            current=CurrentConditions(),
+            now_utc=NIGHT_NOW,
+        )
+
+    quiet = _make_aurora(observed_kp=6.0, current_g_scale=2, bz_nt=-12.0, overhead_prob=0, north_prob=3)
+    loud = _make_aurora(observed_kp=6.0, overhead_prob=0, north_prob=40)
+    unknown = _make_aurora(observed_kp=6.0)
+    assert alert(quiet) is None
+    assert alert(loud) is not None
+    assert alert(unknown) is not None
+
+
+def test_quiet_ovation_still_counts_forecast_block_extending_past_its_range() -> None:
+    def alert(block_start: str):
+        return evaluate_aurora_alert(
+            aurora=_make_aurora(
+                overhead_prob=0,
+                north_prob=2,
+                kp_forecast=[KpForecastItem(time_utc=block_start, kp=6.0, status="predicted")],
+            ),
+            astronomy=_make_astronomy(),
+            forecast=_make_night_forecast(cloud_cover=10.0),
+            current=CurrentConditions(),
+            now_utc=NIGHT_NOW,  # 04:00Z
+        )
+
+    assert alert("2026-12-28T03:00:00Z") is not None  # 03-06Z runs well past now+30min
+    assert alert("2026-12-28T00:00:00Z") is None  # 00-03Z ended before now
+    assert alert("2026-12-28T01:30:00Z") is None  # 01:30-04:30Z ends within OVATION's range

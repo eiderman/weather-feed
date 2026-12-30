@@ -346,12 +346,53 @@
             }
           ],
           "default": null
+        },
+        "visibility_thresholds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuroraVisibilityThresholds"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
         "fetched_at_utc"
       ],
       "title": "AuroraSection",
+      "type": "object"
+    },
+    "AuroraVisibilityThresholds": {
+      "additionalProperties": false,
+      "description": "Latitude-adjusted minimum geomagnetic activity for a visible aurora at the site.",
+      "properties": {
+        "g_scale_min": {
+          "title": "G Scale Min",
+          "type": "integer"
+        },
+        "g_scale_prime_min": {
+          "title": "G Scale Prime Min",
+          "type": "integer"
+        },
+        "kp_min": {
+          "title": "Kp Min",
+          "type": "number"
+        },
+        "kp_prime_min": {
+          "title": "Kp Prime Min",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kp_min",
+        "kp_prime_min",
+        "g_scale_min",
+        "g_scale_prime_min"
+      ],
+      "title": "AuroraVisibilityThresholds",
       "type": "object"
     },
     "CurrentConditions": {
