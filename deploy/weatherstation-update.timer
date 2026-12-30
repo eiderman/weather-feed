@@ -1,0 +1,13 @@
+# Template systemd timer unit rendered by `deploy/install.sh --auto-update`.
+
+[Unit]
+Description=Daily WeatherStation Auto-Update
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=weatherstation-update.service
+
+[Install]
+WantedBy=timers.target

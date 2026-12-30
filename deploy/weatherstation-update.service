@@ -1,0 +1,13 @@
+# Template systemd service unit rendered by `deploy/install.sh --auto-update`.
+
+[Unit]
+Description=WeatherStation Auto-Update (git pull)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+@USER_DIRECTIVES@WorkingDirectory=@REPO_DIR@
+ExecStart=@REPO_DIR@/deploy/update.sh --repo-dir @REPO_DIR@ --venv @VENV_DIR@
+TimeoutStartSec=600
+Nice=10
