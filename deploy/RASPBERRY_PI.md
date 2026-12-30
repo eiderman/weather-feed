@@ -108,6 +108,7 @@ Handy `deploy/install.sh` flags (`--help` lists them all):
 - `--cadence hourly|15min` — hourly by default, or every 15 minutes with `--skip-if-unchanged --heartbeat-minutes 60`.
 - `--no-push` — commit locally without pushing.
 - `--systemd system|user|none` — system units in `/etc/systemd/system` (default), rootless user units in `~/.config/systemd/user`, or no systemd at all.
+- `--auto-update` — also install a daily `weatherstation-update.timer` that runs [`deploy/update.sh`](update.sh): `git pull --ff-only`, plus a reinstall when `pyproject.toml` changed. Changed systemd unit templates aren't applied automatically; the script warns, so re-run `install.sh`. (Cron users: run `deploy/update.sh` daily.)
 - `--user USER` / `--group GROUP` / `--python BIN_OR_VER` — override the target account or Python interpreter.
 
 ---

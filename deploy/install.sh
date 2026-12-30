@@ -27,6 +27,7 @@ INSTALL_DEV=0
 REBUILD_VENV=0
 BOOTSTRAP_SNOTEL=0
 ENABLE_TIMER=1
+AUTO_UPDATE=0
 PUSH_FLAG="--push"
 DRY_RUN=0
 
@@ -60,6 +61,8 @@ Options:
   --rebuild                Recreate the virtualenv from scratch (--clear)
   --bootstrap-snotel       Run one-time DAILY SNOTEL SQLite backfill + outlier cleanup for --config
   --systemd MODE           systemd install mode: system | user | none (default: system)
+  --auto-update            Also install a daily timer that runs deploy/update.sh (git pull --ff-only,
+                           reinstall if pyproject.toml changed); requires --systemd system|user
   --no-enable              Install systemd units without enabling/starting the timer
   --dry-run                Print planned actions and rendered units without making changes
   -h, --help               Show this help message
@@ -87,6 +90,7 @@ while [[ $# -gt 0 ]]; do
     --rebuild) REBUILD_VENV=1; shift ;;
     --bootstrap-snotel) BOOTSTRAP_SNOTEL=1; shift ;;
     --systemd) SYSTEMD_MODE="$2"; shift 2 ;;
+    --auto-update) AUTO_UPDATE=1; shift ;;
     --no-enable) ENABLE_TIMER=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -107,6 +111,11 @@ case "${SYSTEMD_MODE}" in
   system|user|none) ;;
   *) echo "Invalid --systemd '${SYSTEMD_MODE}' (expected: system, user, or none)" >&2; exit 2 ;;
 esac
+
+if [[ "${AUTO_UPDATE}" -eq 1 && "${SYSTEMD_MODE}" == "none" ]]; then
+  echo "--auto-update requires --systemd system|user (or run deploy/update.sh from cron)." >&2
+  exit 2
+fi
 
 if [[ -z "${TARGET_GROUP}" ]]; then
   TARGET_GROUP="$(id -gn "${TARGET_USER}")"
@@ -210,7 +219,7 @@ EOF
 
 render_service() {
   local mode="$1"
-  local template="${REPO_DIR}/deploy/weatherstation-collect.service"
+  local template="${REPO_DIR}/deploy/${2:-weatherstation-collect}.service"
   local nl=$'\n'
   local user_directives=""
   local wanted_by="default.target"
@@ -230,7 +239,7 @@ render_service() {
 }
 
 render_timer() {
-  local template="${REPO_DIR}/deploy/weatherstation-collect.timer"
+  local template="${REPO_DIR}/deploy/${1:-weatherstation-collect}.timer"
   local content
   content="$(cat "${template}")"
   content="${content//@CADENCE@/${CADENCE}}"
@@ -372,4 +381,45 @@ elif [[ "${SYSTEMD_MODE}" == "user" ]]; then
   echo "    journalctl --user -u weatherstation-collect.service -n 50 --no-pager"
 else
   echo "==> Skipping systemd installation (--systemd none)."
+fi
+
+# 5. Optional auto-update timer (daily git pull via deploy/update.sh)
+if [[ "${AUTO_UPDATE}" -eq 1 ]]; then
+  if [[ "${SYSTEMD_MODE}" == "system" ]]; then
+    UNIT_DIR="/etc/systemd/system"
+  else
+    UNIT_DIR="${TARGET_HOME}/.config/systemd/user"
+  fi
+  echo "==> Installing auto-update units to ${UNIT_DIR}"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "--- ${UNIT_DIR}/weatherstation-update.service ---"
+    render_service "${SYSTEMD_MODE}" weatherstation-update
+    echo "--- ${UNIT_DIR}/weatherstation-update.timer ---"
+    render_timer weatherstation-update
+  elif [[ "${SYSTEMD_MODE}" == "system" ]]; then
+    SUDO_PREFIX=()
+    if [[ "$(id -u)" -ne 0 ]]; then
+      SUDO_PREFIX=(sudo)
+    fi
+    tmp_service="$(mktemp)"
+    tmp_timer="$(mktemp)"
+    trap 'rm -f "${tmp_service}" "${tmp_timer}"' EXIT
+    render_service system weatherstation-update > "${tmp_service}"
+    render_timer weatherstation-update > "${tmp_timer}"
+    "${SUDO_PREFIX[@]}" install -m 0644 "${tmp_service}" "${UNIT_DIR}/weatherstation-update.service"
+    "${SUDO_PREFIX[@]}" install -m 0644 "${tmp_timer}" "${UNIT_DIR}/weatherstation-update.timer"
+    "${SUDO_PREFIX[@]}" systemctl daemon-reload
+    if [[ "${ENABLE_TIMER}" -eq 1 ]]; then
+      "${SUDO_PREFIX[@]}" systemctl enable --now weatherstation-update.timer
+    fi
+  else
+    mkdir -p "${UNIT_DIR}"
+    render_service user weatherstation-update > "${UNIT_DIR}/weatherstation-update.service"
+    render_timer weatherstation-update > "${UNIT_DIR}/weatherstation-update.timer"
+    systemctl --user daemon-reload
+    if [[ "${ENABLE_TIMER}" -eq 1 ]]; then
+      systemctl --user enable --now weatherstation-update.timer
+    fi
+  fi
+  echo "    Check with: systemctl list-timers weatherstation-update.timer"
 fi
