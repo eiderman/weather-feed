@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from astral import Observer
+from astral.moon import elevation as astral_moon_elevation
 from astral.moon import moonrise as astral_moonrise
 from astral.moon import moonset as astral_moonset
 from astral.moon import phase as astral_moon_phase
@@ -77,6 +78,35 @@ def moon_phase_name(phase_days: float) -> str:
     return "Waning Crescent"
 
 
+_MOON_SAMPLE_STEP = timedelta(minutes=15)
+
+
+def _moon_up_fraction(observer: Observer, start: datetime, end: datetime) -> float:
+    """Fraction of [start, end) with the moon's center above the horizon (15-minute sampling)."""
+    samples = 0
+    up = 0
+    t = start
+    while t < end:
+        samples += 1
+        if astral_moon_elevation(observer, t) > 0.0:
+            up += 1
+        t += _MOON_SAMPLE_STEP
+    return round(up / samples, 2) if samples else 0.0
+
+
+def _with_moon(observer: Observer, window: DarknessWindow, *, local_date: date, tz: ZoneInfo) -> DarknessWindow:
+    midpoint = window.start + (window.end - window.start) / 2
+    phase_days = float(astral_moon_phase(midpoint.astimezone(tz).date()))
+    return DarknessWindow(
+        start=window.start,
+        end=window.end,
+        kind=window.kind,
+        local_date=local_date,
+        moon_illumination_pct=moon_illumination_from_phase(phase_days),
+        moon_up_fraction=_moon_up_fraction(observer, window.start, window.end),
+    )
+
+
 def _compute_tonight_darkness_window(
     observer: Observer,
     *,
@@ -111,7 +141,8 @@ def _compute_tonight_darkness_window(
                 start = None
 
         if start is not None and dawn_next is not None and start < dawn_next:
-            return DarknessWindow(start=start, end=dawn_next, kind=kind)
+            window = DarknessWindow(start=start, end=dawn_next, kind=kind)
+            return _with_moon(observer, window, local_date=local_date, tz=tz)
 
     return None
 

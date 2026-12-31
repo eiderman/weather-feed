@@ -41,6 +41,9 @@ def _convert_darkness_window(win: DarknessWindow | None) -> DarknessWindowItem |
         start_utc=to_utc_iso(win.start) or "",
         end_utc=to_utc_iso(win.end) or "",
         kind=win.kind,
+        local_date=win.local_date.isoformat() if win.local_date is not None else None,
+        moon_illumination_pct=round_opt(win.moon_illumination_pct, 1),
+        moon_up_fraction=win.moon_up_fraction,
     )
 
 
@@ -80,6 +83,9 @@ def convert_astronomy(
                     message=alert.message,
                     valid_from_utc=to_utc_iso(alert.valid_from),
                     valid_to_utc=to_utc_iso(alert.valid_to),
+                    kind=alert.kind,
+                    g_scale=alert.g_scale,
+                    daily_g_scale={day.isoformat(): level for day, level in alert.daily_g_scale},
                 )
                 for alert in au.active_alerts
             ],

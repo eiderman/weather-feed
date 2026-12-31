@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -16,6 +16,7 @@ from .exceptions import SWPCAPIError
 from .models import (
     AuroraSnapshot,
     GeomagneticAlert,
+    GeomagneticAlertKind,
     KpForecastPoint,
     KpStatus,
     OvationSummary,
@@ -40,6 +41,11 @@ _HEADLINE_RE = re.compile(
     re.MULTILINE | re.IGNORECASE,
 )
 _G_SCALE_RE = re.compile(r"G([1-5])", re.IGNORECASE)
+_ALERT_G_RE = re.compile(r"\bG([1-5])\b")
+_ALERT_K_RE = re.compile(r"K-index of ([0-9])", re.IGNORECASE)
+# Watch "Highest Storm Level Predicted by Day:" entries, e.g. "Dec 31:  G2 (Moderate)" or "Jan 01:  None (Below G1)".
+_WATCH_DAY_RE = re.compile(r"\b([A-Z][a-z]{2})\s+(\d{1,2}):\s+(?:G([1-5])|None)\b")
+_MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
 
 
 def parse_swpc_timestamp(raw: str) -> datetime:
@@ -211,6 +217,52 @@ def _is_geomagnetic_alert(product_id: str, message: str) -> bool:
     return "geomagnetic" in lower or "aurora" in lower
 
 
+def _alert_kind(headline: str) -> GeomagneticAlertKind:
+    upper = headline.upper()
+    for prefix, kind in (
+        ("WATCH", "watch"),
+        ("WARNING", "warning"),
+        ("EXTENDED WARNING", "warning"),
+        ("CONTINUED ALERT", "alert"),
+        ("ALERT", "alert"),
+        ("SUMMARY", "summary"),
+    ):
+        if upper.startswith(prefix):
+            return kind  # type: ignore[return-value]
+    return "other"
+
+
+def _watch_daily_levels(message: str, issue_time: datetime) -> tuple[tuple[date, int], ...]:
+    """Parse per-UTC-day predicted G levels from a geomagnetic storm watch."""
+    _, sep, tail = message.partition("Highest Storm Level Predicted by Day")
+    if not sep:
+        return ()
+    levels: dict[date, int] = {}
+    for month_name, day_raw, g_raw in _WATCH_DAY_RE.findall(tail):
+        month = _MONTHS.get(month_name)
+        if month is None:
+            continue
+        # Pick the year that puts the day nearest the issue time (handles Dec -> Jan).
+        candidates = []
+        for year in (issue_time.year - 1, issue_time.year, issue_time.year + 1):
+            try:
+                candidates.append(date(year, month, int(day_raw)))
+            except ValueError:
+                continue
+        if not candidates:
+            continue
+        day = min(candidates, key=lambda d: abs((d - issue_time.date()).days))
+        levels[day] = int(g_raw) if g_raw else 0
+    return tuple(sorted(levels.items()))
+
+
+def _alert_g_scale(text: str) -> int | None:
+    """Highest NOAA G level stated in alert text (G-category or K-index - 4), else None."""
+    levels = [int(m) for m in _ALERT_G_RE.findall(text)]
+    levels += [max(0, int(m) - 4) for m in _ALERT_K_RE.findall(text)]
+    return max(levels) if levels else None
+
+
 def _parse_geomagnetic_alerts(payload: Any, *, now: datetime) -> tuple[GeomagneticAlert, ...]:
     if not isinstance(payload, list):
         raise ValueError("Expected JSON list for alerts.json")
@@ -233,14 +285,27 @@ def _parse_geomagnetic_alerts(payload: Any, *, now: datetime) -> tuple[Geomagnet
         valid_from = parse_swpc_timestamp(valid_from_match.group(1)) if valid_from_match else None
         valid_to = parse_swpc_timestamp(valid_to_match.group(1)) if valid_to_match else None
 
+        headline_match = _HEADLINE_RE.search(message)
+        headline = headline_match.group(0).strip() if headline_match else f"SWPC {product_id}"
+        kind = _alert_kind(headline)
+        daily = _watch_daily_levels(message, issue_time) if kind == "watch" else ()
+        if daily:
+            # Watches carry no Valid From/To; they cover the listed UTC days.
+            valid_from = valid_from or datetime.combine(daily[0][0], datetime.min.time(), timezone.utc)
+            valid_to = valid_to or datetime.combine(
+                daily[-1][0] + timedelta(days=1), datetime.min.time(), timezone.utc
+            )
+        if daily:
+            g_scale: int | None = max(level for _, level in daily)
+        else:
+            body = message.split("Potential Impacts", 1)[0]
+            g_scale = _alert_g_scale(body)
+
         if valid_to is not None:
             if valid_to < now:
                 continue
         elif now - issue_time > timedelta(hours=24):
             continue
-
-        headline_match = _HEADLINE_RE.search(message)
-        headline = headline_match.group(0).strip() if headline_match else f"SWPC {product_id}"
 
         active.append(
             GeomagneticAlert(
@@ -250,6 +315,9 @@ def _parse_geomagnetic_alerts(payload: Any, *, now: datetime) -> tuple[Geomagnet
                 message=message,
                 valid_from=valid_from,
                 valid_to=valid_to,
+                kind=kind,
+                g_scale=g_scale,
+                daily_g_scale=daily,
             )
         )
 

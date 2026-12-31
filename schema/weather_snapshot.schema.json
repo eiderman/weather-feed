@@ -856,6 +856,42 @@
           "title": "Kind",
           "type": "string"
         },
+        "local_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Date"
+        },
+        "moon_illumination_pct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Moon Illumination Pct"
+        },
+        "moon_up_fraction": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Moon Up Fraction"
+        },
         "start_utc": {
           "title": "Start Utc",
           "type": "string"
@@ -908,12 +944,43 @@
       "additionalProperties": false,
       "description": "Active geomagnetic watch, warning, or alert from NOAA SWPC.",
       "properties": {
+        "daily_g_scale": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Daily G Scale",
+          "type": "object"
+        },
+        "g_scale": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "G Scale"
+        },
         "headline": {
           "title": "Headline",
           "type": "string"
         },
         "issue_time_utc": {
           "title": "Issue Time Utc",
+          "type": "string"
+        },
+        "kind": {
+          "default": "other",
+          "enum": [
+            "watch",
+            "warning",
+            "alert",
+            "summary",
+            "other"
+          ],
+          "title": "Kind",
           "type": "string"
         },
         "message": {

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from weatherstation_units import Length
@@ -51,6 +51,10 @@ from .swpc import (
 )
 
 
+# Nights of darkness windows published (covers the longest alert lookahead).
+UPCOMING_DARKNESS_NIGHTS = 8
+
+
 async def build_local_astronomy(
     latitude: float,
     longitude: float,
@@ -81,14 +85,20 @@ async def build_local_astronomy(
         max_age_days=meteor_cache_max_age_days,
         now=fetched_at,
     )
-    upcoming_darkness = compute_darkness_windows(
-        latitude,
-        longitude,
-        sun_moon.local_date,
-        days=4,
-        elevation=elevation,
-        tz_name=tz_name,
-    )
+    # Start from yesterday's evening so the night in progress after local midnight is kept;
+    # drop windows that have already ended.
+    upcoming_darkness = tuple(
+        win
+        for win in compute_darkness_windows(
+            latitude,
+            longitude,
+            sun_moon.local_date - timedelta(days=1),
+            days=UPCOMING_DARKNESS_NIGHTS + 1,
+            elevation=elevation,
+            tz_name=tz_name,
+        )
+        if win.end > fetched_at
+    )[:UPCOMING_DARKNESS_NIGHTS]
     upcoming_lunar = compute_lunar_times(
         latitude,
         longitude,

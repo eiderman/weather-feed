@@ -199,6 +199,8 @@ def test_swpc_full_snapshot_and_alert_filtering() -> None:
         assert alert.product_id == "K05W"
         assert "Geomagnetic K-index of 5" in alert.headline
         assert alert.valid_to == datetime(2026, 12, 28, 6, 0, tzinfo=timezone.utc)
+        assert alert.kind == "warning"
+        assert alert.g_scale == 1
 
         assert snap.ovation is not None
         assert snap.ovation.overhead_probability == 18
@@ -369,7 +371,7 @@ def test_moon_phase_helpers() -> None:
 
 
 def test_meteor_showers_perseids_geminids_and_quadrantids_year_wrap() -> None:
-    aug_showers = get_meteor_showers(date(2026, 8, 12))
+    aug_showers = get_meteor_showers(date(2026, 8, 13))
     per = next(s for s in aug_showers if s.code == "PER")
     assert per.name == "Perseids"
     assert per.status == "peak"
@@ -387,14 +389,14 @@ def test_meteor_showers_perseids_geminids_and_quadrantids_year_wrap() -> None:
     # Ursids start Dec 17 -> upcoming within 14 days.
     assert any(s.code == "URS" and s.status == "upcoming" for s in dec_showers)
 
-    # Quadrantids cross Dec 28 -> Jan 12 with peak Jan 3.
+    # Quadrantids cross Dec 28 -> Jan 12; the 2027 peak falls on Jan 4 UTC (Jan 3 evening PST).
     late_dec = get_meteor_showers(date(2026, 12, 30))
     qua_dec = next(s for s in late_dec if s.code == "QUA")
     assert qua_dec.status == "active"
-    assert qua_dec.peak_date == date(2027, 1, 3)
-    assert qua_dec.days_to_peak == 4
+    assert qua_dec.peak_date == date(2027, 1, 4)
+    assert qua_dec.days_to_peak == 5
 
-    early_jan = get_meteor_showers(date(2027, 1, 3))
+    early_jan = get_meteor_showers(date(2027, 1, 4))
     qua_jan = next(s for s in early_jan if s.code == "QUA")
     assert qua_jan.status == "peak"
     assert qua_jan.active_start == date(2026, 12, 28)
@@ -415,7 +417,10 @@ def test_fetch_astronomy_snapshot_end_to_end() -> None:
 
         assert snap.fetched_at == FIXED_NOW
         assert snap.sun_moon.local_date == date(2026, 12, 27)
-        assert len(snap.upcoming_darkness_windows) == 4
+        # Yesterday's window has ended by 18:00Z, so the list starts with tonight.
+        assert len(snap.upcoming_darkness_windows) == 8
+        assert snap.upcoming_darkness_windows[0].local_date == date(2026, 12, 27)
+        assert all(w.moon_illumination_pct is not None for w in snap.upcoming_darkness_windows)
         assert len(snap.upcoming_lunar_times) == 3
         assert [lt.local_date for lt in snap.upcoming_lunar_times] == [
             date(2026, 12, 27),
@@ -428,50 +433,57 @@ def test_fetch_astronomy_snapshot_end_to_end() -> None:
         assert snap.aurora.observed_kp == 5.33
         qua = next(s for s in snap.meteor_showers if s.code == "QUA")
         assert qua.peak_darkness_window is not None
-        # 2027 Quadrantids peak at ~10:37 AM PST (daylight) with a sharp 6h window
-        assert qua.peak_occurs_in_darkness is False
+        # 2027 Quadrantids peak at ~19:40 PST on Jan 3, inside that night's darkness.
+        assert qua.peak_occurs_in_darkness is True
 
     asyncio.run(_run())
 
 
-def test_solar_longitude_to_utc_dates() -> None:
-    assert solar_longitude_to_utc(283.15, 2027).date() == date(2027, 1, 3)
-    assert solar_longitude_to_utc(140.0, 2026).date() == date(2026, 8, 12)
-    assert solar_longitude_to_utc(262.2, 2026).date() == date(2026, 12, 14)
+@pytest.mark.parametrize(
+    ("solar_longitude", "year", "imo_peak"),
+    [
+        # IMO calendar maxima (J2000.0 solar longitude).
+        (283.15, 2026, datetime(2026, 1, 3, 21, tzinfo=timezone.utc)),  # Quadrantids
+        (262.2, 2025, datetime(2025, 12, 14, 8, tzinfo=timezone.utc)),  # Geminids
+        (262.2, 2026, datetime(2026, 12, 14, 14, tzinfo=timezone.utc)),  # Geminids
+    ],
+)
+def test_solar_longitude_to_utc_matches_imo_peaks(solar_longitude: float, year: int, imo_peak: datetime) -> None:
+    assert abs(solar_longitude_to_utc(solar_longitude, year) - imo_peak) <= timedelta(hours=1)
 
 
 def test_meteor_peak_darkness_overlap_sharp_vs_broad() -> None:
-    # 2027 Quadrantids peak at 2027-01-03 18:37 UTC (10:37 AM PST) with a sharp 6h window (±3h),
-    # so the core peak occurs in daylight at Blewett Pass and misses both adjacent dark windows.
+    # 2026 Quadrantids peak at 2026-01-03 ~21:30 UTC (13:30 PST) with a sharp 6h window (±3h),
+    # so the core peak occurs in daylight at Blewett Pass and misses the evening's darkness.
     jan3_sun = compute_sun_moon(
         BLEWETT_LAT,
         BLEWETT_LON,
         elevation=BLEWETT_ELEV,
         tz_name="America/Los_Angeles",
-        target_date=date(2027, 1, 3),
+        target_date=date(2026, 1, 3),
     )
-    jan3_showers = get_meteor_showers(date(2027, 1, 3), darkness_window=jan3_sun.darkness_window)
+    jan3_showers = get_meteor_showers(date(2026, 1, 3), darkness_window=jan3_sun.darkness_window)
     qua = next(s for s in jan3_showers if s.code == "QUA")
     assert qua.peak_utc is not None
     assert qua.peak_duration_hours == 6.0
     assert qua.peak_overlaps_darkness is False
 
-    # 2026 Perseids peak at 2026-08-12 16:53 UTC (09:53 PDT) with a 24h window (±12h),
-    # which overlaps the dark window on the night of Aug 11-12 at Blewett Pass.
+    # 2026 Perseids peak at 2026-08-13 ~02:00 UTC (19:00 PDT Aug 12) with a 24h window (±12h),
+    # which overlaps the dark window on the night of Aug 12-13 at Blewett Pass.
     aug11_sun = compute_sun_moon(
         BLEWETT_LAT,
         BLEWETT_LON,
         elevation=BLEWETT_ELEV,
         tz_name="America/Los_Angeles",
-        target_date=date(2026, 8, 11),
+        target_date=date(2026, 8, 12),
     )
-    aug11_showers = get_meteor_showers(date(2026, 8, 11), darkness_window=aug11_sun.darkness_window)
+    aug11_showers = get_meteor_showers(date(2026, 8, 12), darkness_window=aug11_sun.darkness_window)
     per = next(s for s in aug11_showers if s.code == "PER")
     assert per.peak_utc is not None
     assert per.peak_duration_hours == 24.0
     assert per.peak_overlaps_darkness is True
 
-    # 2026 Geminids peak at 2026-12-14 04:57 UTC (20:57 PST on Dec 13) — squarely inside Dec 13-14 darkness.
+    # 2026 Geminids peak at 2026-12-14 ~13:40 UTC (05:40 PST) — inside Dec 13-14 darkness.
     dec13_sun = compute_sun_moon(
         BLEWETT_LAT,
         BLEWETT_LON,
@@ -545,3 +557,51 @@ def test_meteor_catalog_monthly_cache_and_fallback(tmp_path) -> None:
         assert entries4 == METEOR_SHOWER_CATALOG
 
     asyncio.run(_run())
+
+
+def test_swpc_watch_daily_g_scale_and_potential_impacts() -> None:
+    from weatherstation.sources.astronomy.swpc import _parse_geomagnetic_alerts
+
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    payload = [
+        {
+            "product_id": "A20F",
+            "issue_datetime": "2026-12-30 10:00:00.000",
+            "message": (
+                "Space Weather Message Code: WATA30\r\n"
+                "WATCH: Geomagnetic Storm Category G2 Predicted\r\n"
+                "Highest Storm Level Predicted by Day:\r\n"
+                "Dec 31:  G2 (Moderate)\r\n"
+                "Jan 01:  G1 (Minor)\r\n"
+                "Jan 02:  None (Below G1)\r\n"
+                "Potential Impacts: Area of impact primarily poleward of 55 degrees.\r\n"
+            ),
+        },
+        {
+            "product_id": "K04W",
+            "issue_datetime": "2026-12-30 11:00:00.000",
+            "message": (
+                "WARNING: Geomagnetic K-index of 4 expected\r\n"
+                "Valid From: 2026 Dec 30 1100 UTC\r\n"
+                "Valid To: 2026 Dec 31 0000 UTC\r\n"
+                "Potential Impacts: G1 or higher mentions here must not inflate g_scale.\r\n"
+            ),
+        },
+    ]
+    alerts = _parse_geomagnetic_alerts(payload, now=now)
+    by_id = {a.product_id: a for a in alerts}
+
+    watch = by_id["A20F"]
+    assert watch.kind == "watch"
+    assert watch.g_scale == 2
+    assert watch.daily_g_scale == (
+        (date(2026, 12, 31), 2),
+        (date(2027, 1, 1), 1),
+        (date(2027, 1, 2), 0),
+    )
+    assert watch.valid_from == datetime(2026, 12, 31, 0, 0, tzinfo=timezone.utc)
+    assert watch.valid_to == datetime(2027, 1, 3, 0, 0, tzinfo=timezone.utc)
+
+    warn = by_id["K04W"]
+    assert warn.kind == "warning"
+    assert warn.g_scale == 0

@@ -230,9 +230,18 @@ def sun_ecliptic_longitude(dt: datetime) -> float:
     return (mean_long + 1.915 * math.sin(mean_anom) + 0.020 * math.sin(2.0 * mean_anom)) % 360.0
 
 
+# General precession in ecliptic longitude (degrees per Julian year).
+_PRECESSION_DEG_PER_YEAR = 50.29 / 3600.0
+
+
 def solar_longitude_to_utc(target_deg: float, year: int) -> datetime:
-    """Resolve the UTC instant when Earth reaches solar longitude ``target_deg`` in ``year``."""
-    target = target_deg % 360.0
+    """Resolve the UTC instant when the Sun reaches J2000.0 solar longitude ``target_deg`` in ``year``.
+
+    IMO/IAU shower peaks are given in J2000.0 coordinates, while ``sun_ecliptic_longitude``
+    returns longitude of date, so the target is shifted by accumulated precession.
+    """
+    years_since_j2000 = year + 0.5 - 2000.0
+    target = (target_deg + _PRECESSION_DEG_PER_YEAR * years_since_j2000) % 360.0
     approx_days = (target / 360.0) * 365.2422
     dt = datetime(year, 3, 20, 12, 0, tzinfo=timezone.utc) + timedelta(days=approx_days)
     if dt.year > year:
@@ -490,8 +499,8 @@ def get_meteor_showers(
     seen_codes: set[str] = set()
 
     for entry in entries:
-        # Check current year and adjacent year for year-boundary showers (e.g., Quadrantids).
-        for candidate_year in (reference_date.year, reference_date.year + 1):
+        # Check adjacent years for year-boundary showers (e.g., Quadrantids).
+        for candidate_year in (reference_date.year - 1, reference_date.year, reference_date.year + 1):
             active_start, peak_date, active_end, peak_utc = _instantiate_window(entry, candidate_year)
             is_active = active_start <= reference_date <= active_end
             days_to_start = (active_start - reference_date).days

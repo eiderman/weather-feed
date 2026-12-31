@@ -33,6 +33,7 @@ DarknessKind = Literal["astronomical", "nautical", "civil"]
 KpStatus = Literal["observed", "estimated", "predicted"]
 MeteorShowerStatus = Literal["peak", "active", "upcoming"]
 MoonInterference = Literal["low", "moderate", "high"]
+GeomagneticAlertKind = Literal["watch", "warning", "alert", "summary", "other"]
 
 
 class _SnapshotModel(BaseModel):
@@ -354,6 +355,9 @@ class GeomagneticAlertItem(_SnapshotModel):
     message: str
     valid_from_utc: str | None = None
     valid_to_utc: str | None = None
+    kind: GeomagneticAlertKind = "other"
+    g_scale: int | None = None
+    daily_g_scale: dict[str, int] = Field(default_factory=dict)
 
 
 class OvationSummaryItem(_SnapshotModel):
@@ -411,6 +415,9 @@ class DarknessWindowItem(_SnapshotModel):
     start_utc: str
     end_utc: str
     kind: DarknessKind
+    local_date: str | None = None
+    moon_illumination_pct: float | None = None
+    moon_up_fraction: float | None = None
 
 
 class SunMoonItem(_SnapshotModel):

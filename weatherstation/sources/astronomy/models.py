@@ -10,6 +10,7 @@ KpStatus = Literal["observed", "estimated", "predicted"]
 DarknessKind = Literal["astronomical", "nautical", "civil"]
 MeteorShowerStatus = Literal["peak", "active", "upcoming"]
 MoonInterference = Literal["low", "moderate", "high"]
+GeomagneticAlertKind = Literal["watch", "warning", "alert", "summary", "other"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +33,11 @@ class GeomagneticAlert:
     message: str
     valid_from: datetime | None = None
     valid_to: datetime | None = None
+    kind: GeomagneticAlertKind = "other"
+    # Highest NOAA G level stated (G-category or K-index - 4); 0 = below G1; None = no level.
+    g_scale: int | None = None
+    # Watches only: predicted G level per UTC day (0 = below G1).
+    daily_g_scale: tuple[tuple[date, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +89,9 @@ class DarknessWindow:
     start: datetime
     end: datetime
     kind: DarknessKind
+    local_date: date | None = None  # Local calendar date of the evening the window begins.
+    moon_illumination_pct: float | None = None
+    moon_up_fraction: float | None = None  # Fraction of the window with the moon above the horizon.
 
 
 @dataclass(frozen=True, slots=True)
