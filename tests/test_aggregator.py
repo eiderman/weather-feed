@@ -1013,3 +1013,75 @@ def test_nws_lat_lon_auto_discovery_and_explicit_disable() -> None:
         }
     )
     assert disabled_nws.sources.nws.is_enabled is False
+
+
+def test_open_meteo_adapter_fetches_extra_day_for_overnight_low() -> None:
+    requested_days: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_days.append(request.url.params["forecast_days"])
+        return httpx.Response(
+            200,
+            json={
+                "latitude": 47.35,
+                "longitude": -120.68,
+                "elevation": 1308.0,
+                "timezone": "America/Los_Angeles",
+                "utc_offset_seconds": -28800,
+                "hourly_units": {"temperature_2m": "°C"},
+                "hourly": {
+                    "time": [
+                        "2026-12-27T13:00",
+                        "2026-12-27T21:00",
+                        "2026-12-28T05:00",
+                        "2026-12-28T13:00",
+                        "2026-12-28T22:00",
+                        "2026-12-29T04:00",
+                    ],
+                    "temperature_2m": [1.0, -2.0, -5.0, 2.0, -1.0, -6.5],
+                },
+                "daily_units": {"temperature_2m_max": "°C", "temperature_2m_min": "°C"},
+                "daily": {
+                    "time": ["2026-12-27", "2026-12-28", "2026-12-29"],
+                    "temperature_2m_max": [1.0, 2.0, 3.0],
+                    "temperature_2m_min": [-2.0, -5.0, -6.5],
+                },
+            },
+        )
+
+    async def _run(forecast_days: int) -> WeatherSnapshot:
+        cfg = WeatherStationConfig(
+            site=SiteConfig(
+                name="Test Pass",
+                latitude=47.35,
+                longitude=-120.68,
+                elevation_m=1308,
+                timezone="America/Los_Angeles",
+            ),
+            sources=SourcesConfig(
+                open_meteo=OpenMeteoSourceConfig(
+                    enabled=True,
+                    air_quality=False,
+                    forecast_days=forecast_days,
+                    past_days=0,
+                ),
+                astronomy=AstronomySourceConfig(enabled=False),
+            ),
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as om_http:
+            return await build_weather_snapshot(
+                cfg,
+                clients=SourceClients(open_meteo=OpenMeteoClient(client=om_http, max_retries=0)),
+                now=FIXED_NOW,
+            )
+
+    snap = asyncio.run(_run(2))
+    assert requested_days == ["3"]
+    assert [pt.date for pt in snap.forecast.open_meteo_daily] == ["2026-12-27", "2026-12-28"]
+    assert snap.forecast.open_meteo_daily[0].daytime_temperature_max == 1.0
+    assert snap.forecast.open_meteo_daily[0].overnight_temperature_min == -5.0
+    assert snap.forecast.open_meteo_daily[1].daytime_temperature_max == 2.0
+    assert snap.forecast.open_meteo_daily[1].overnight_temperature_min == -6.5
+
+    asyncio.run(_run(16))
+    assert requested_days == ["3", "16"]

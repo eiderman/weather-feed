@@ -18,6 +18,9 @@ from ...schema import (
 )
 from ..base import OpenMeteoConditionsInput
 
+DAYTIME_START_HOUR = 7
+DAYTIME_END_HOUR = 19
+
 WMO_WEATHER_CODES: dict[int, str] = {
     0: "Clear sky",
     1: "Mainly clear",
@@ -198,6 +201,9 @@ def parse_forecast_payload(payload: dict[str, Any]) -> OpenMeteoForecast:
     )
 
     hourly_items: list[HourlyForecastItem] = []
+    daytime_temps: dict[date, list[float]] = {}
+    overnight_evening_temps: dict[date, list[float]] = {}
+    overnight_morning_temps: dict[date, list[float]] = {}
     hourly_block = payload.get("hourly")
     hourly_units = payload.get("hourly_units") if isinstance(payload.get("hourly_units"), dict) else {}
     if isinstance(hourly_block, dict) and isinstance(hourly_block.get("time"), list):
@@ -214,12 +220,23 @@ def parse_forecast_payload(payload: dict[str, Any]) -> OpenMeteoForecast:
         for idx, raw_time in enumerate(hourly_block["time"]):
             if not isinstance(raw_time, str):
                 continue
+            dt_utc = parse_open_meteo_timestamp(raw_time, tz)
+            temp_c = _temp_c(_series_item(hourly_block, "temperature_2m", idx), temp_unit)
+            if temp_c is not None:
+                local_dt = dt_utc.astimezone(tz)
+                local_date = local_dt.date()
+                if DAYTIME_START_HOUR <= local_dt.hour < DAYTIME_END_HOUR:
+                    daytime_temps.setdefault(local_date, []).append(temp_c)
+                elif local_dt.hour >= DAYTIME_END_HOUR:
+                    overnight_evening_temps.setdefault(local_date, []).append(temp_c)
+                else:
+                    overnight_morning_temps.setdefault(local_date - timedelta(days=1), []).append(temp_c)
             wind_dir = _as_float(_series_item(hourly_block, "wind_direction_10m", idx))
             weather_code = _as_int(_series_item(hourly_block, "weather_code", idx))
             hourly_items.append(
                 HourlyForecastItem(
-                    time_utc=to_utc_iso(parse_open_meteo_timestamp(raw_time, tz)) or "",
-                    temperature=round_opt(_temp_c(_series_item(hourly_block, "temperature_2m", idx), temp_unit), 1),
+                    time_utc=to_utc_iso(dt_utc) or "",
+                    temperature=round_opt(temp_c, 1),
                     apparent_temperature=round_opt(
                         _temp_c(_series_item(hourly_block, "apparent_temperature", idx), apparent_unit), 1
                     ),
@@ -282,6 +299,13 @@ def parse_forecast_payload(payload: dict[str, Any]) -> OpenMeteoForecast:
             raw_sunrise = _series_item(daily_block, "sunrise", idx)
             raw_sunset = _series_item(daily_block, "sunset", idx)
             weather_code = _as_int(_series_item(daily_block, "weather_code", idx))
+            daytime_vals = daytime_temps.get(parsed_date)
+            morning_vals = overnight_morning_temps.get(parsed_date)
+            overnight_vals = (
+                [*overnight_evening_temps.get(parsed_date, ()), *morning_vals]
+                if morning_vals
+                else None
+            )
             daily_items.append(
                 DailyForecastItem(
                     date=parsed_date.isoformat(),
@@ -291,6 +315,8 @@ def parse_forecast_payload(payload: dict[str, Any]) -> OpenMeteoForecast:
                     temperature_min=round_opt(
                         _temp_c(_series_item(daily_block, "temperature_2m_min", idx), tmin_unit), 1
                     ),
+                    daytime_temperature_max=round_opt(max(daytime_vals), 1) if daytime_vals else None,
+                    overnight_temperature_min=round_opt(min(overnight_vals), 1) if overnight_vals else None,
                     apparent_temperature_max=round_opt(
                         _temp_c(_series_item(daily_block, "apparent_temperature_max", idx), amax_unit), 1
                     ),

@@ -676,6 +676,30 @@
           "title": "Date",
           "type": "string"
         },
+        "daytime_temperature_max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Daytime Temperature Max"
+        },
+        "overnight_temperature_min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Overnight Temperature Min"
+        },
         "precipitation_probability_max": {
           "anyOf": [
             {

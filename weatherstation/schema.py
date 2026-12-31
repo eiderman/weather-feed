@@ -228,6 +228,8 @@ class DailyForecastItem(_SnapshotModel):
     date: str
     temperature_max: float | None = None
     temperature_min: float | None = None
+    daytime_temperature_max: float | None = None
+    overnight_temperature_min: float | None = None
     apparent_temperature_max: float | None = None
     apparent_temperature_min: float | None = None
     precipitation_sum: float | None = None

@@ -36,9 +36,14 @@ def _slice_hourly(
     return items
 
 
-def _slice_daily(forecast: OpenMeteoForecast, *, today_local: date) -> list[DailyForecastItem]:
+def _slice_daily(
+    forecast: OpenMeteoForecast,
+    *,
+    today_local: date,
+    max_days: int,
+) -> list[DailyForecastItem]:
     today_iso = today_local.isoformat()
-    return [pt for pt in forecast.daily if pt.date >= today_iso]
+    return [pt for pt in forecast.daily if pt.date >= today_iso][:max_days]
 
 
 def _slice_air_quality(
@@ -101,6 +106,12 @@ class OpenMeteoSourceAdapter:
         om_cfg = ctx.config.sources.open_meteo
         timeout = ctx.config.sources.timeout_seconds
 
+        fetch_days = (
+            min(om_cfg.forecast_days + 1, 16)
+            if 1 <= om_cfg.forecast_days <= 16
+            else om_cfg.forecast_days
+        )
+
         async def _run(
             client: OpenMeteoClient,
         ) -> tuple[OpenMeteoForecast | BaseException, AirQualitySection | BaseException | None]:
@@ -110,7 +121,7 @@ class OpenMeteoSourceAdapter:
                     site.longitude,
                     elevation=site.elevation,
                     timezone=site.timezone,
-                    forecast_days=om_cfg.forecast_days,
+                    forecast_days=fetch_days,
                     past_days=om_cfg.past_days,
                 ),
                 timeout=timeout,
@@ -180,7 +191,7 @@ class OpenMeteoSourceAdapter:
         daily: list[DailyForecastItem]
         if om_forecast is not None:
             hourly = _slice_hourly(om_forecast, start_utc=now_hour_utc, max_hours=om_cfg.hourly_hours)
-            daily = _slice_daily(om_forecast, today_local=today_local)
+            daily = _slice_daily(om_forecast, today_local=today_local, max_days=om_cfg.forecast_days)
         elif prev is not None and (prev.forecast.open_meteo_hourly or prev.forecast.open_meteo_daily):
             hourly = list(prev.forecast.open_meteo_hourly)
             daily = list(prev.forecast.open_meteo_daily)

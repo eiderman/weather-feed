@@ -370,3 +370,55 @@ def test_open_meteo_http_error_and_api_error_payload() -> None:
                     await client.get_air_quality(47.3482, -120.6734)
 
     asyncio.run(_run())
+
+
+def test_get_forecast_daytime_and_overnight_windows() -> None:
+    payload = _sample_metric_forecast_payload()
+    payload["hourly"] = {
+        "time": [
+            # 2026-12-26: morning 00..06 is colder than night 26->27 so midnight-midnight min != overnight min
+            "2026-12-26T06:00",  # morning of 26 -> night of 25 (no daily entry)
+            "2026-12-26T07:00",  # daytime 26 (start boundary)
+            "2026-12-26T13:00",  # daytime 26
+            "2026-12-26T18:00",  # daytime 26 (end-1 boundary)
+            "2026-12-26T19:00",  # overnight 26 (start boundary)
+            "2026-12-27T06:00",  # overnight 26 (end-1 boundary)
+            "2026-12-27T07:00",  # daytime 27 (start boundary)
+            "2026-12-27T18:00",  # daytime 27 (end-1 boundary)
+            "2026-12-27T19:00",  # overnight 27 evening only (no 28 morning)
+        ],
+        "temperature_2m": [
+            -10.0,  # 26 06:00 (excluded from 26 daytime and 26 overnight)
+            2.14,   # 26 07:00
+            5.06,   # 26 13:00 -> max for 26 daytime = 5.1
+            4.0,    # 26 18:00
+            -1.0,   # 26 19:00
+            -3.26,  # 27 06:00 -> min for 26 overnight = -3.3
+            1.2,    # 27 07:00 -> max for 27 daytime = 1.2
+            0.5,    # 27 18:00
+            -4.5,   # 27 19:00 (no 28 morning -> 27 overnight is None)
+        ],
+    }
+    # Midnight-to-midnight temperature_2m_min on 2026-12-26 is -10.0 (from 06:00),
+    # while NWS-style overnight_temperature_min is -3.3 (from 2026-12-27T06:00).
+    payload["daily"]["temperature_2m_min"] = [-10.0, -4.5]
+
+    async def _run() -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=payload)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+            async with OpenMeteoClient(client=http_client) as client:
+                forecast = await client.get_forecast(47.3482, -120.6734, timezone="America/Los_Angeles")
+
+        day_26, day_27 = forecast.daily
+        assert day_26.date == "2026-12-26"
+        assert day_26.temperature_min == -10.0
+        assert day_26.daytime_temperature_max == 5.1
+        assert day_26.overnight_temperature_min == -3.3
+
+        assert day_27.date == "2026-12-27"
+        assert day_27.daytime_temperature_max == 1.2
+        assert day_27.overnight_temperature_min is None
+
+    asyncio.run(_run())
