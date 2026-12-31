@@ -42,6 +42,17 @@ if grep -qx 'pyproject.toml' <<<"${changed}"; then
   fi
 fi
 
-if grep -qE '^deploy/weatherstation-.*\.(service|timer)$' <<<"${changed}"; then
-  echo "WARNING: systemd unit templates changed; re-run deploy/install.sh to apply them." >&2
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet weatherstation-web.service; then
+  echo "Restarting weatherstation-web.service."
+  if [[ "$(id -u)" -eq 0 ]]; then
+    systemctl restart weatherstation-web.service || \
+      echo "WARNING: failed to restart weatherstation-web.service." >&2
+  else
+    sudo -n "$(command -v systemctl)" restart weatherstation-web.service || \
+      echo "WARNING: failed to restart weatherstation-web.service; re-run deploy/install-web-ui.sh to update sudoers." >&2
+  fi
+fi
+
+if grep -qE '^deploy/(weatherstation-.*\.(service|timer)|weather-portal-.*\.conf|update-portal-index\.sh)$' <<<"${changed}"; then
+  echo "WARNING: systemd/portal templates changed; re-run deploy/install.sh or deploy/install-web-ui.sh to apply them." >&2
 fi

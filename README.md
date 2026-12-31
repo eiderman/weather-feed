@@ -70,6 +70,7 @@ Useful publish flags:
 - `--no-push` — commit locally without pushing.
 - `--cadence 15min` — poll every 15 minutes with `--skip-if-unchanged --heartbeat-minutes 60`, staying quiet when nothing moved while still proving the Pi is alive once an hour.
 - `--systemd system|user|none` — install system units (default), rootless user units, or skip `systemd`.
+- `--web-ui` — also install the web configuration UI (`127.0.0.1:8082`) and register `/feed/` in the shared `nginx` portal (`/etc/nginx/weather-portal.d/`, coexisting cleanly with `weather_inky` at `/inky/`). Or run `./deploy/install-web-ui.sh` standalone.
 - `--bootstrap-snotel` — run a one-time `DAILY` SNOTEL backfill and outlier pass for any configured SNOTEL station.
 
 See [deploy/RASPBERRY_PI.md](deploy/RASPBERRY_PI.md) for SSH deploy keys, SD-card survival tips, and full Pi setup.

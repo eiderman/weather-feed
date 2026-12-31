@@ -1,0 +1,17 @@
+# Template systemd service unit rendered by `deploy/install-web-ui.sh`.
+
+[Unit]
+Description=WeatherStation (weather-feed) Configuration Web UI
+After=local-fs.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+@USER_DIRECTIVES@WorkingDirectory=@REPO_DIR@
+ExecStart=@VENV_DIR@/bin/weatherstation web --env-file @ENV_FILE@ --host 127.0.0.1 --port @PORT@ --service @COLLECT_SERVICE@ --timer @COLLECT_TIMER@
+Restart=on-failure
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=@WANTED_BY@

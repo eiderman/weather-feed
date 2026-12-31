@@ -28,6 +28,9 @@ REBUILD_VENV=0
 BOOTSTRAP_SNOTEL=0
 ENABLE_TIMER=1
 AUTO_UPDATE=0
+WEB_UI=0
+WEB_PORT=8082
+NO_NGINX=0
 PUSH_FLAG="--push"
 DRY_RUN=0
 
@@ -63,6 +66,10 @@ Options:
   --systemd MODE           systemd install mode: system | user | none (default: system)
   --auto-update            Also install a daily timer that runs deploy/update.sh (git pull --ff-only,
                            reinstall if pyproject.toml changed); requires --systemd system|user
+  --web-ui                 Also install the configuration web UI and shared nginx portal (/feed/)
+                           via deploy/install-web-ui.sh; requires --systemd system
+  --web-port PORT          Localhost port for the web UI backend (default: 8082)
+  --no-nginx               With --web-ui, skip installing/configuring nginx (localhost only)
   --no-enable              Install systemd units without enabling/starting the timer
   --dry-run                Print planned actions and rendered units without making changes
   -h, --help               Show this help message
@@ -91,6 +98,9 @@ while [[ $# -gt 0 ]]; do
     --bootstrap-snotel) BOOTSTRAP_SNOTEL=1; shift ;;
     --systemd) SYSTEMD_MODE="$2"; shift 2 ;;
     --auto-update) AUTO_UPDATE=1; shift ;;
+    --web-ui) WEB_UI=1; shift ;;
+    --web-port) WEB_PORT="$2"; shift 2 ;;
+    --no-nginx) NO_NGINX=1; shift ;;
     --no-enable) ENABLE_TIMER=0; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -114,6 +124,11 @@ esac
 
 if [[ "${AUTO_UPDATE}" -eq 1 && "${SYSTEMD_MODE}" == "none" ]]; then
   echo "--auto-update requires --systemd system|user (or run deploy/update.sh from cron)." >&2
+  exit 2
+fi
+
+if [[ "${WEB_UI}" -eq 1 && "${SYSTEMD_MODE}" != "system" ]]; then
+  echo "--web-ui requires --systemd system." >&2
   exit 2
 fi
 
@@ -422,4 +437,24 @@ if [[ "${AUTO_UPDATE}" -eq 1 ]]; then
     fi
   fi
   echo "    Check with: systemctl list-timers weatherstation-update.timer"
+fi
+
+# 6. Optional web configuration UI + shared nginx portal (/feed/)
+if [[ "${WEB_UI}" -eq 1 ]]; then
+  echo "==> Installing web configuration UI via deploy/install-web-ui.sh"
+  WEB_UI_ARGS=(
+    --user "${TARGET_USER}"
+    --group "${TARGET_GROUP}"
+    --repo-dir "${REPO_DIR}"
+    --venv "${VENV_DIR}"
+    --env-file "${ENV_FILE}"
+    --port "${WEB_PORT}"
+  )
+  if [[ "${NO_NGINX}" -eq 1 ]]; then
+    WEB_UI_ARGS+=(--no-nginx)
+  fi
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    WEB_UI_ARGS+=(--dry-run)
+  fi
+  "${SCRIPT_DIR}/install-web-ui.sh" "${WEB_UI_ARGS[@]}"
 fi

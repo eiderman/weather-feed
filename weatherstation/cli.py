@@ -1,4 +1,4 @@
-"""Unified WeatherStation CLI (`collect`, `publish`, `snotel-sync`, `verify`, `migrate-config`, `schema`)."""
+"""Unified WeatherStation CLI (`collect`, `publish`, `snotel-sync`, `verify`, `migrate-config`, `schema`, `web`)."""
 
 from __future__ import annotations
 
@@ -27,6 +27,14 @@ from .publish import (
 from .schema import export_json_schema
 from .sources.snotel import clean_outliers, replace_history, update_history
 from .verification import VerificationLogStore, format_score_report
+from .web import (
+    DEFAULT_COLLECT_SERVICE,
+    DEFAULT_COLLECT_TIMER,
+    DEFAULT_ENV_FILE,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    run_server,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +147,16 @@ def _build_parser() -> argparse.ArgumentParser:
     # schema
     p_schema = sub.add_parser("schema", help="Export WeatherSnapshot JSON Schema.")
     p_schema.add_argument("--out", type=Path, default=Path("schema/weather_snapshot.schema.json"), help="Output path")
+
+    # web
+    p_web = sub.add_parser("web", help="Run the lightweight configuration web UI.")
+    p_web.add_argument("--env-file", type=Path, default=DEFAULT_ENV_FILE, help=f"Path to deploy/.env (default: {DEFAULT_ENV_FILE})")
+    p_web.add_argument("--config", type=Path, default=None, help="Optional single site config JSON override")
+    p_web.add_argument("--host", type=str, default=DEFAULT_HOST, help=f"Bind address (default: {DEFAULT_HOST})")
+    p_web.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Bind port (default: {DEFAULT_PORT})")
+    p_web.add_argument("--service", type=str, default=DEFAULT_COLLECT_SERVICE, help=f"systemd service to trigger (default: {DEFAULT_COLLECT_SERVICE}; empty to disable)")
+    p_web.add_argument("--timer", type=str, default=DEFAULT_COLLECT_TIMER, help=f"systemd timer to inspect (default: {DEFAULT_COLLECT_TIMER}; empty to disable)")
+    p_web.add_argument("-v", "--verbose", action="store_true", help="Enable debug logging")
 
     return parser
 
@@ -336,6 +354,19 @@ def _cmd_schema(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_web(args: argparse.Namespace) -> int:
+    if args.verbose:
+        logging.getLogger().setLevel(logging.DEBUG)
+    return run_server(
+        env_file=args.env_file,
+        config_path=args.config,
+        host=args.host,
+        port=args.port,
+        collect_service=args.service,
+        collect_timer=args.timer,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     args = _build_parser().parse_args(argv)
@@ -346,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
         "verify": _cmd_verify,
         "migrate-config": _cmd_migrate,
         "schema": _cmd_schema,
+        "web": _cmd_web,
     }
     return dispatch[args.command](args)
 
