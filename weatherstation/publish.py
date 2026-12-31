@@ -373,11 +373,22 @@ async def _maybe_write_snowpack_history(
     if (
         not snotel_cfg.enabled
         or not snotel_cfg.publish_history
-        or snotel_cfg.db_path is None
-        or not snotel_cfg.db_path.exists()
         or snotel_cfg.triplet is None
         or snapshot.snowpack is None
     ):
+        return snapshot, None, False
+    if snotel_cfg.db_path is None:
+        logger.info(
+            "Skipping companion snowpack history for %s: no SNOTEL db_path configured.",
+            config.site.slug,
+        )
+        return snapshot, None, False
+    if not snotel_cfg.db_path.exists():
+        logger.info(
+            "Skipping companion snowpack history for %s: SNOTEL DB not found at %s.",
+            config.site.slug,
+            snotel_cfg.db_path,
+        )
         return snapshot, None, False
 
     companion_path = companion_snowpack_path(output_path)
@@ -401,7 +412,13 @@ async def _maybe_write_snowpack_history(
                 daily_forecast=snapshot.forecast.open_meteo_daily,
                 generated_at_utc=snapshot.meta.generated_at_utc,
             )
-            if history is not None:
+            if history is None:
+                logger.info(
+                    "Skipping companion snowpack history for %s: insufficient complete WTEQ water years in %s.",
+                    config.site.slug,
+                    snotel_cfg.db_path,
+                )
+            else:
                 if outlook is None and history.trajectory is not None:
                     snapshot = snapshot.model_copy(
                         update={

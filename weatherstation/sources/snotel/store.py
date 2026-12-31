@@ -184,6 +184,21 @@ class SnotelSQLiteStore:
         )
 
     @staticmethod
+    def _create_calibration_cache_table(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS snotel_calibration_cache (
+                station_triplet TEXT NOT NULL,
+                duration TEXT NOT NULL,
+                weather_years_key TEXT NOT NULL,
+                calibration_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(station_triplet, duration)
+            );
+            """
+        )
+
+    @staticmethod
     def _next_legacy_table_name(conn: sqlite3.Connection) -> str:
         base = "snotel_observations_legacy"
         candidate = base
@@ -213,6 +228,7 @@ class SnotelSQLiteStore:
                     conn.execute(f"ALTER TABLE snotel_observations RENAME TO {legacy_name};")
 
             self._create_observations_table(conn)
+            self._create_calibration_cache_table(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS snotel_sync_state (
@@ -497,6 +513,52 @@ class SnotelSQLiteStore:
                 """,
                 (station_triplet, duration.value),
             ).fetchall()
+
+    def get_cached_calibration_sync(
+        self,
+        station_triplet: str,
+        duration: Duration,
+        weather_years_key: str,
+    ) -> dict[str, Any] | None:
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    """
+                    SELECT calibration_json
+                    FROM snotel_calibration_cache
+                    WHERE station_triplet = ? AND duration = ? AND weather_years_key = ?
+                    """,
+                    (station_triplet, duration.value, weather_years_key),
+                ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if not row or not isinstance(row[0], str):
+            return None
+        parsed = load_json_dict(row[0])
+        return parsed if parsed else None
+
+    def set_cached_calibration_sync(
+        self,
+        station_triplet: str,
+        duration: Duration,
+        weather_years_key: str,
+        calibration: dict[str, Any],
+    ) -> None:
+        payload = json.dumps(calibration, sort_keys=True, separators=(",", ":"))
+        with self._write_lock, self._connect() as conn:
+            self._create_calibration_cache_table(conn)
+            conn.execute(
+                """
+                INSERT INTO snotel_calibration_cache (
+                    station_triplet, duration, weather_years_key, calibration_json
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(station_triplet, duration) DO UPDATE SET
+                    weather_years_key = excluded.weather_years_key,
+                    calibration_json = excluded.calibration_json,
+                    updated_at = CURRENT_TIMESTAMP;
+                """,
+                (station_triplet, duration.value, weather_years_key, payload),
+            )
 
     def _null_outliers_sync(
         self,

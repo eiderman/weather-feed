@@ -358,3 +358,46 @@ def test_spring_meltout_esp_ordering_fan_and_schema_roundtrip(tmp_path: Path) ->
     reparsed = SnowpackHistorySnapshot.model_validate(json.loads(compact))
     assert reparsed.meta.station_triplet == TRIPLET
     assert len(compact.encode("utf-8")) < 40_000
+
+
+def test_calibration_cache_hits_and_invalidates_on_new_water_year(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import weatherstation.sources.snotel.history as history_mod
+
+    db_path = tmp_path / "cache.sqlite"
+    wys = list(range(2014, 2025))
+    store = asyncio.run(_populate_db(db_path, wys, current_wy_end=date(2026, 3, 20)))
+
+    # 1. Cold run computes and caches calibration.
+    first = asyncio.run(build_snowpack_history(db_path, TRIPLET, baseline_years=12))
+    assert first is not None and first.trajectory is not None
+    assert first.trajectory.calibration is not None
+
+    # 2. Warm run hits cache and never invokes calibrate_snowpack_model.
+    def _fail_if_called(*_args, **_kwargs):
+        raise AssertionError("calibrate_snowpack_model should not be called on cache hit")
+
+    monkeypatch.setattr(history_mod, "calibrate_snowpack_model", _fail_if_called)
+    second = asyncio.run(build_snowpack_history(db_path, TRIPLET, baseline_years=12))
+    assert second is not None and second.trajectory is not None
+    assert second.trajectory.calibration == first.trajectory.calibration
+
+    # 3. Adding a new complete water year invalidates the cache key and recalibrates once.
+    calls = 0
+    real_calibrate = calibrate_snowpack_model
+
+    def _counting_calibrate(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_calibrate(*args, **kwargs)
+
+    monkeypatch.setattr(history_mod, "calibrate_snowpack_model", _counting_calibrate)
+    extra_obs = _synth_wy_observations(2025, peak_in=16.0, melt_doy_offset=210)
+    asyncio.run(store.upsert_observations(extra_obs, source="test"))
+
+    third = asyncio.run(build_snowpack_history(db_path, TRIPLET, baseline_years=12))
+    assert third is not None and third.trajectory is not None
+    assert calls == 1
+    assert third.meta.por_year_count == len(wys) + 1

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import sqlite3
 import statistics
 from collections import defaultdict
 from collections.abc import Sequence
@@ -69,6 +70,7 @@ MAX_FORECAST_DAYS = 7
 TEMP_REGIME_DAMPING = 0.4
 TEMP_REGIME_MAX_SHIFT_C = 2.5
 FORECAST_JITTER_CYCLE_C: tuple[float, ...] = (-0.75, 0.0, 0.75)
+CALIBRATION_CACHE_VERSION = "v1"
 
 
 @dataclass(slots=True)
@@ -940,7 +942,25 @@ def _build_snowpack_history_sync(
     trajectory: SnowpackTrajectory | None = None
     if len(weather_wys) >= MIN_WEATHER_YEARS:
         ensemble_wys = weather_wys[-min(baseline_years, len(weather_wys)) :]
-        calibration = calibrate_snowpack_model(by_wy, boundaries_by_wy, weather_wys)
+        cal_key = f"{weather_wys[0]}-{weather_wys[-1]}:{len(weather_wys)}:{CALIBRATION_CACHE_VERSION}"
+        calibration: SnowpackCalibration | None = None
+        cached = store.get_cached_calibration_sync(station_triplet, duration, cal_key)
+        if cached is not None:
+            try:
+                calibration = SnowpackCalibration.model_validate(cached)
+            except Exception:
+                calibration = None
+        if calibration is None:
+            calibration = calibrate_snowpack_model(by_wy, boundaries_by_wy, weather_wys)
+            try:
+                store.set_cached_calibration_sync(
+                    station_triplet,
+                    duration,
+                    cal_key,
+                    calibration.model_dump(mode="json"),
+                )
+            except sqlite3.Error:
+                pass
         latest_rec = cur_recs.get(date_to_wy_slot(latest_date))
         cur_swe_mm = latest_rec.swe_mm if latest_rec is not None else None
         if cur_swe_mm is None:
