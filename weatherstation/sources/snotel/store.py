@@ -482,6 +482,22 @@ class SnotelSQLiteStore:
                 (station_triplet, duration.value, *matching_mm_dd),
             ).fetchall()
 
+    def query_daily_history_sync(
+        self,
+        station_triplet: str,
+        duration: Duration = Duration.DAILY,
+    ) -> list[tuple[Any, ...]]:
+        with self._connect() as conn:
+            return conn.execute(
+                """
+                SELECT end_date, wteq, snwd, tavg, prcp, qc_flags_json
+                FROM snotel_observations
+                WHERE station_triplet = ? AND duration = ?
+                ORDER BY end_date ASC
+                """,
+                (station_triplet, duration.value),
+            ).fetchall()
+
     def _null_outliers_sync(
         self,
         *,

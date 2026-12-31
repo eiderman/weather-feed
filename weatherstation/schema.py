@@ -29,6 +29,7 @@ NWSAlertCategory = Literal[
 ObservationSourceName = Literal["cwop", "snotel", "open_meteo"]
 CwopStatus = Literal["active", "stale", "offline"]
 SnotelDurationName = Literal["daily", "hourly"]
+SnowpackTrajectoryMode = Literal["fall_persistence", "spring_meltout", "snow_free"]
 DarknessKind = Literal["astronomical", "nautical", "civil"]
 KpStatus = Literal["observed", "estimated", "predicted"]
 MeteorShowerStatus = Literal["peak", "active", "upcoming"]
@@ -307,12 +308,156 @@ class HistoricalComparisonItem(_SnapshotModel):
     precip: HistoricalMetricItem | None = None
 
 
+class DateQuantiles(_SnapshotModel):
+    """Historical date quantiles (`MM-DD` or `YYYY-MM-DD`)."""
+
+    earliest: str | None = None
+    p25: str | None = None
+    median: str | None = None
+    p75: str | None = None
+    latest: str | None = None
+    sample_years: int = 0
+
+
+class MeltoutDateForecast(_SnapshotModel):
+    """Ensemble melt-out date percentiles (`YYYY-MM-DD`)."""
+
+    p10: str | None = None
+    p25: str | None = None
+    median: str | None = None
+    p75: str | None = None
+    p90: str | None = None
+
+
+class ValueQuantiles(_SnapshotModel):
+    """Historical scalar value quantiles."""
+
+    min: float | None = None
+    p25: float | None = None
+    median: float | None = None
+    p75: float | None = None
+    max: float | None = None
+    sample_years: int = 0
+
+
+class SnowpackCalibration(_SnapshotModel):
+    """Self-calibrated degree-day and rain-on-snow melt parameters (metric)."""
+
+    mf_fall_mm_per_c: float
+    mf_mar_mm_per_c: float
+    mf_may_mm_per_c: float
+    ros_factor: float
+    t0_c: float
+    tsnow_c: float
+
+
+class SnowpackOutlook(_SnapshotModel):
+    """Compact live snowpack persistence/melt-out headline summary."""
+
+    mode: SnowpackTrajectoryMode
+    as_of_date: str
+    current_swe_mm: float | None = None
+    forecast_days_used: int = 0
+    ensemble_years: list[int] = Field(default_factory=list)
+    temp_regime_shift_c: float | None = None
+    melt_off_probability: float | None = None
+    expected_melt_off_date: str | None = None
+    predicted_meltout_date: MeltoutDateForecast | None = None
+
+
+class SnowpackFan(_SnapshotModel):
+    """Forward ensemble SWE trajectory fan (mm) starting at `start_date`."""
+
+    start_date: str
+    p25: list[float]
+    median: list[float]
+    p75: list[float]
+
+
+class SnowpackTrajectory(_SnapshotModel):
+    """Forward ESP snowpack trajectory, headline outlook, and fitted model parameters."""
+
+    outlook: SnowpackOutlook
+    swe_fan_mm: SnowpackFan | None = None
+    calibration: SnowpackCalibration | None = None
+
+
+class SnowpackSeasonStats(_SnapshotModel):
+    """Trailing-baseline season-boundary quantiles and POR trends."""
+
+    baseline_window_years: list[int]
+    sustained_onset: DateQuantiles
+    current_wy_onset: str | None = None
+    peak_swe_date: DateQuantiles
+    peak_swe_mm: ValueQuantiles
+    current_wy_peak_swe_mm: float | None = None
+    current_wy_peak_date: str | None = None
+    melt_out: DateQuantiles
+    melt_out_trend_days_per_decade: float | None = None
+    onset_trend_days_per_decade: float | None = None
+
+
+class SweChartSeries(_SnapshotModel):
+    """366-slot water-year SWE chart series (mm, Oct 1–Sep 30 incl. Feb 29)."""
+
+    por_min: list[float | None]
+    por_max: list[float | None]
+    p10: list[float | None]
+    p30: list[float | None]
+    median: list[float | None]
+    mean: list[float | None]
+    p70: list[float | None]
+    p90: list[float | None]
+    current_wy: list[float | None]
+    previous_wy: list[float | None]
+
+
+class SnowDepthChartSeries(_SnapshotModel):
+    """366-slot water-year snow depth chart series (m, Oct 1–Sep 30 incl. Feb 29)."""
+
+    median: list[float | None]
+    current_wy: list[float | None]
+    previous_wy: list[float | None]
+
+
+class SnowpackHistoryMeta(_SnapshotModel):
+    """Generation metadata for a companion `<slug>.snowpack.json` file."""
+
+    generated_at_utc: str
+    as_of_date: str
+    station_triplet: str
+    water_year: int
+    por_start_year: int
+    por_end_year: int
+    por_year_count: int
+    baseline_start_year: int
+    baseline_end_year: int
+    baseline_year_count: int
+
+
+class SnowpackHistorySnapshot(_SnapshotModel):
+    """Companion water-year snowpack chart, season stats, and forward ESP trajectory."""
+
+    schema_version: Literal["1.0"] = SCHEMA_VERSION
+    units: dict[str, str] = Field(
+        default_factory=lambda: {"swe": "mm", "snow_depth": "m", "temperature": "C"}
+    )
+    meta: SnowpackHistoryMeta
+    water_year_days: list[str]
+    swe_mm: SweChartSeries
+    snow_depth_m: SnowDepthChartSeries | None = None
+    season_stats: SnowpackSeasonStats
+    trajectory: SnowpackTrajectory | None = None
+
+
 class SnowpackSection(_SnapshotModel):
     """SNOTEL current snowpack, multi-day deltas, and optional historical comparison."""
 
     snotel_current: SnotelCurrentMetrics | None = None
     deltas: SnotelDeltasItem = Field(default_factory=SnotelDeltasItem)
     historical_comparison: HistoricalComparisonItem | None = None
+    outlook: SnowpackOutlook | None = None
+    history_file: str | None = None
 
 
 class AirQualityPointItem(_SnapshotModel):

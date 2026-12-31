@@ -12,22 +12,35 @@ from typing import Any
 import pytest
 
 from weatherstation.cli import main as cli_main
-from weatherstation.config import GitPublishConfig, PublishConfig, SiteConfig, WeatherStationConfig
-from weatherstation.formatting import SourceStatus, atomic_write_text
+from weatherstation.config import (
+    GitPublishConfig,
+    PublishConfig,
+    SiteConfig,
+    SnotelSourceConfig,
+    SourcesConfig,
+    WeatherStationConfig,
+)
+from weatherstation.formatting import SourceStatus, atomic_write_text, to_compact_json
 from weatherstation.publish import (
     LOCK_EXIT_CODE,
     GitPublishError,
     PublishLockError,
     acquire_process_lock,
+    companion_snowpack_path,
     run_publish,
     run_publish_many,
     snapshots_substantively_equal,
+    snowpack_history_needs_update,
 )
 from weatherstation.schema import (
     CurrentConditions,
     LocationInfo,
+    MeltoutDateForecast,
     ResolvedMetric,
     SnapshotMeta,
+    SnowpackHistorySnapshot,
+    SnowpackOutlook,
+    SnowpackSection,
     WeatherSnapshot,
 )
 
@@ -516,3 +529,183 @@ def test_run_publish_many_local_only_and_git_manifest(tmp_path: Path) -> None:
         "weather/seattle.json",
     ]
     assert _git(remote_dir, "rev-parse", "refs/heads/main") == git_res.commit_sha
+    assert all("snowpack_history_file" not in s for s in manifest["sites"])
+
+
+def test_snowpack_history_needs_update_rules(tmp_path: Path) -> None:
+    from weatherstation.schema import (
+        DateQuantiles,
+        SnowpackHistoryMeta,
+        SnowpackSeasonStats,
+        SnowpackTrajectory,
+        SweChartSeries,
+        ValueQuantiles,
+    )
+
+    companion = tmp_path / "old_blewett_pass.snowpack.json"
+    base_outlook = SnowpackOutlook(
+        mode="spring_meltout",
+        as_of_date="2026-03-15",
+        current_swe_mm=300.0,
+        predicted_meltout_date=MeltoutDateForecast(
+            p10="2026-04-10", p25="2026-04-15", median="2026-04-20", p75="2026-04-25", p90="2026-05-01"
+        ),
+    )
+    assert snowpack_history_needs_update(companion, base_outlook) is True
+
+    zeros: list[float | None] = [0.0] * 366
+    history = SnowpackHistorySnapshot(
+        meta=SnowpackHistoryMeta(
+            generated_at_utc="2026-03-15T12:00:00Z",
+            as_of_date="2026-03-15",
+            station_triplet="352:WA:SNTL",
+            water_year=2026,
+            por_start_year=2010,
+            por_end_year=2025,
+            por_year_count=16,
+            baseline_start_year=2010,
+            baseline_end_year=2025,
+            baseline_year_count=16,
+        ),
+        water_year_days=["10-01"] * 366,
+        swe_mm=SweChartSeries(
+            por_min=zeros,
+            por_max=zeros,
+            p10=zeros,
+            p30=zeros,
+            median=zeros,
+            mean=zeros,
+            p70=zeros,
+            p90=zeros,
+            current_wy=zeros,
+            previous_wy=zeros,
+        ),
+        season_stats=SnowpackSeasonStats(
+            baseline_window_years=[2010, 2025],
+            sustained_onset=DateQuantiles(),
+            peak_swe_date=DateQuantiles(),
+            peak_swe_mm=ValueQuantiles(),
+            melt_out=DateQuantiles(),
+        ),
+        trajectory=SnowpackTrajectory(outlook=base_outlook),
+    )
+    atomic_write_text(companion, to_compact_json(history))
+
+    assert snowpack_history_needs_update(companion, base_outlook) is False
+    assert (
+        snowpack_history_needs_update(
+            companion, base_outlook.model_copy(update={"as_of_date": "2026-03-16"})
+        )
+        is True
+    )
+    shifted = base_outlook.model_copy(
+        update={
+            "predicted_meltout_date": MeltoutDateForecast(
+                p10="2026-04-11", p25="2026-04-16", median="2026-04-21", p75="2026-04-26", p90="2026-05-02"
+            )
+        }
+    )
+    assert snowpack_history_needs_update(companion, shifted) is True
+
+    fall_outlook = SnowpackOutlook(
+        mode="fall_persistence",
+        as_of_date="2026-12-01",
+        current_swe_mm=30.0,
+        melt_off_probability=0.25,
+    )
+    fall_history = history.model_copy(
+        update={
+            "meta": history.meta.model_copy(update={"as_of_date": "2026-12-01"}),
+            "trajectory": SnowpackTrajectory(outlook=fall_outlook),
+        }
+    )
+    atomic_write_text(companion, to_compact_json(fall_history))
+    assert (
+        snowpack_history_needs_update(
+            companion, fall_outlook.model_copy(update={"melt_off_probability": 0.30})
+        )
+        is False
+    )
+    assert (
+        snowpack_history_needs_update(
+            companion, fall_outlook.model_copy(update={"melt_off_probability": 0.40})
+        )
+        is True
+    )
+
+
+def test_run_publish_writes_companion_history_and_commits_both(tmp_path: Path) -> None:
+    from datetime import date
+
+    from test_snotel_history import _populate_db
+
+    db_path = tmp_path / "snotel.sqlite"
+    asyncio.run(_populate_db(db_path, list(range(2014, 2026)), current_wy_end=date(2026, 3, 20)))
+
+    _remote_dir, work_dir = _init_git_repos(tmp_path)
+    out_path = work_dir / "old_blewett_pass.json"
+    cfg = WeatherStationConfig(
+        site=SiteConfig(
+            name="Old Blewett Pass",
+            latitude=47.3482,
+            longitude=-120.6734,
+            elevation_m=1308,
+            timezone="America/Los_Angeles",
+        ),
+        sources=SourcesConfig(
+            snotel=SnotelSourceConfig(triplet="352:WA:SNTL", db_path=db_path, publish_history=True)
+        ),
+        publish=PublishConfig(
+            output_path=out_path,
+            git=GitPublishConfig(repo_dir=work_dir, push=False),
+        ),
+    )
+
+    outlook = SnowpackOutlook(
+        mode="spring_meltout",
+        as_of_date="2026-03-20",
+        current_swe_mm=300.0,
+        predicted_meltout_date=MeltoutDateForecast(
+            p10="2026-04-10", p25="2026-04-15", median="2026-04-20", p75="2026-04-25", p90="2026-05-01"
+        ),
+    )
+
+    async def _builder(_cfg: WeatherStationConfig, **_kw: Any) -> WeatherSnapshot:
+        return _make_snapshot().model_copy(
+            update={"snowpack": SnowpackSection(outlook=outlook)}
+        )
+
+    res1 = asyncio.run(run_publish(cfg, snapshot_builder=_builder))
+    companion = companion_snowpack_path(out_path)
+    assert res1.wrote_file is True
+    assert res1.wrote_snowpack_history is True
+    assert res1.snowpack_history_path == companion
+    assert companion.exists()
+    assert res1.committed is True
+
+    published_snap = json.loads(out_path.read_text(encoding="utf-8"))
+    assert published_snap["snowpack"]["history_file"] == companion.name
+
+    changed_files = sorted(
+        _git(work_dir, "show", "--pretty=", "--name-only", res1.commit_sha or "HEAD").splitlines()
+    )
+    assert changed_files == [
+        "old_blewett_pass.json",
+        "old_blewett_pass.snowpack.json",
+    ]
+
+    # Second run with identical as_of_date and outlook (matching what was written) skips rewriting companion file.
+    written_history = SnowpackHistorySnapshot.model_validate(
+        json.loads(companion.read_text(encoding="utf-8"))
+    )
+    assert written_history.trajectory is not None
+    actual_outlook = written_history.trajectory.outlook
+
+    async def _builder_same(_cfg: WeatherStationConfig, **_kw: Any) -> WeatherSnapshot:
+        return _make_snapshot().model_copy(
+            update={"snowpack": SnowpackSection(outlook=actual_outlook)}
+        )
+
+    res2 = asyncio.run(run_publish(cfg, snapshot_builder=_builder_same))
+    assert res2.wrote_snowpack_history is False
+    assert res2.snowpack_history_path == companion

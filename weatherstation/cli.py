@@ -13,19 +13,26 @@ from typing import Any
 
 from .aggregator import build_weather_snapshot
 from .config import CONFIG_DIR_ENV, WeatherStationConfig, load_config, load_configs_from_dir
-from .formatting import atomic_write_text, to_deterministic_json
+from .formatting import atomic_write_text, to_compact_json, to_deterministic_json
 from .migrate import parse_dotenv_file, render_env_file, translate_legacy_config
 from .publish import (
     LOCK_EXIT_CODE,
     PublishLockError,
     build_directory_manifest,
+    companion_snowpack_path,
     degraded_sources,
     load_previous_snapshot,
     run_publish,
     run_publish_many,
 )
 from .schema import export_json_schema
-from .sources.snotel import clean_outliers, replace_history, update_history
+from .sources.snotel import (
+    Duration,
+    build_snowpack_history,
+    clean_outliers,
+    replace_history,
+    update_history,
+)
 from .verification import VerificationLogStore, format_score_report
 from .web import (
     DEFAULT_COLLECT_SERVICE,
@@ -124,6 +131,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_snotel.add_argument("--db", type=Path, default=None, help="SQLite DB path override")
     p_snotel.add_argument("--triplet", default=None, help="SNOTEL station triplet override")
     p_snotel.add_argument("--duration", choices=("daily", "hourly"), default=None, help="Duration override")
+
+    # snowpack-history
+    p_hist = sub.add_parser("snowpack-history", help="Build companion <slug>.snowpack.json from SNOTEL SQLite DB.")
+    p_hist.add_argument("--config", type=Path, default=None, help="Path to WeatherStationConfig JSON")
+    p_hist.add_argument("--db", type=Path, default=None, help="SQLite DB path override")
+    p_hist.add_argument("--triplet", default=None, help="SNOTEL station triplet override")
+    p_hist.add_argument("--out", type=Path, default=None, help="Output companion JSON path")
+    p_hist.add_argument("--baseline-years", type=int, default=None, help="Trailing baseline window in years")
 
     # verify
     p_verify = sub.add_parser("verify", help="Score archived forecasts against ground-truth observations.")
@@ -310,6 +325,65 @@ def _cmd_snotel_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_snowpack_history(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config) if args.config is not None else None
+    triplet = args.triplet or (cfg.sources.snotel.triplet if cfg is not None else None)
+    db_path = args.db or (cfg.sources.snotel.db_path if cfg is not None else None)
+    baseline_years = args.baseline_years or (
+        cfg.sources.snotel.history_baseline_years if cfg is not None else 20
+    )
+    if not triplet:
+        raise SystemExit("No SNOTEL triplet configured (pass --triplet or --config)")
+    if db_path is None:
+        raise SystemExit("No SNOTEL DB path configured (pass --db or --config)")
+    if args.out is not None:
+        out_path = args.out
+    elif cfg is not None:
+        out_path = companion_snowpack_path(cfg.publish.output_path)
+    else:
+        out_path = Path("snowpack_history.json")
+
+    history = asyncio.run(
+        build_snowpack_history(
+            db_path,
+            triplet,
+            duration=Duration.DAILY,
+            baseline_years=baseline_years,
+        )
+    )
+    if history is None:
+        raise SystemExit(f"Insufficient SNOTEL history in {db_path} for {triplet} (need >= 5 complete water years)")
+
+    payload = to_compact_json(history)
+    atomic_write_text(out_path, payload)
+    stats = history.season_stats
+    print(
+        f"Wrote {out_path} ({len(payload.encode('utf-8'))} bytes): "
+        f"POR {history.meta.por_start_year}-{history.meta.por_end_year} (n={history.meta.por_year_count}), "
+        f"baseline {history.meta.baseline_start_year}-{history.meta.baseline_end_year}, "
+        f"onset med={stats.sustained_onset.median}, peak med={stats.peak_swe_date.median} "
+        f"({stats.peak_swe_mm.median} mm), melt-out med={stats.melt_out.median}"
+    )
+    if history.trajectory is not None:
+        o = history.trajectory.outlook
+        if o.mode == "fall_persistence":
+            print(
+                f"Outlook [{o.as_of_date}] fall_persistence: "
+                f"swe={o.current_swe_mm} mm, melt_off_prob={o.melt_off_probability}, "
+                f"expected_clear={o.expected_melt_off_date}"
+            )
+        elif o.mode == "spring_meltout" and o.predicted_meltout_date is not None:
+            m = o.predicted_meltout_date
+            print(
+                f"Outlook [{o.as_of_date}] spring_meltout: "
+                f"swe={o.current_swe_mm} mm, p10={m.p10}, p25={m.p25}, median={m.median}, "
+                f"p75={m.p75}, p90={m.p90}"
+            )
+        else:
+            print(f"Outlook [{o.as_of_date}] {o.mode}: swe={o.current_swe_mm} mm")
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     store = VerificationLogStore(args.db)
     days = args.days if args.days and args.days > 0 else None
@@ -374,6 +448,7 @@ def main(argv: list[str] | None = None) -> int:
         "collect": _cmd_collect,
         "publish": _cmd_publish,
         "snotel-sync": _cmd_snotel_sync,
+        "snowpack-history": _cmd_snowpack_history,
         "verify": _cmd_verify,
         "migrate-config": _cmd_migrate,
         "schema": _cmd_schema,

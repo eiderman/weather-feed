@@ -1687,6 +1687,74 @@
       "title": "LunarTimesItem",
       "type": "object"
     },
+    "MeltoutDateForecast": {
+      "additionalProperties": false,
+      "description": "Ensemble melt-out date percentiles (`YYYY-MM-DD`).",
+      "properties": {
+        "median": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Median"
+        },
+        "p10": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P10"
+        },
+        "p25": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P25"
+        },
+        "p75": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P75"
+        },
+        "p90": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "P90"
+        }
+      },
+      "title": "MeltoutDateForecast",
+      "type": "object"
+    },
     "MeteorShowerItem": {
       "additionalProperties": false,
       "description": "Active or upcoming major Northern Hemisphere meteor shower.",
@@ -2729,6 +2797,102 @@
       "title": "SnotelDeltasItem",
       "type": "object"
     },
+    "SnowpackOutlook": {
+      "additionalProperties": false,
+      "description": "Compact live snowpack persistence/melt-out headline summary.",
+      "properties": {
+        "as_of_date": {
+          "title": "As Of Date",
+          "type": "string"
+        },
+        "current_swe_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Current Swe Mm"
+        },
+        "ensemble_years": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Ensemble Years",
+          "type": "array"
+        },
+        "expected_melt_off_date": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Melt Off Date"
+        },
+        "forecast_days_used": {
+          "default": 0,
+          "title": "Forecast Days Used",
+          "type": "integer"
+        },
+        "melt_off_probability": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Melt Off Probability"
+        },
+        "mode": {
+          "enum": [
+            "fall_persistence",
+            "spring_meltout",
+            "snow_free"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "predicted_meltout_date": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MeltoutDateForecast"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "temp_regime_shift_c": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Temp Regime Shift C"
+        }
+      },
+      "required": [
+        "mode",
+        "as_of_date"
+      ],
+      "title": "SnowpackOutlook",
+      "type": "object"
+    },
     "SnowpackSection": {
       "additionalProperties": false,
       "description": "SNOTEL current snowpack, multi-day deltas, and optional historical comparison.",
@@ -2740,6 +2904,29 @@
           "anyOf": [
             {
               "$ref": "#/$defs/HistoricalComparisonItem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "history_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "History File"
+        },
+        "outlook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SnowpackOutlook"
             },
             {
               "type": "null"

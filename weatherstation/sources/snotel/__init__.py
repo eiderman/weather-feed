@@ -11,6 +11,16 @@ from .client import (
     parse_snotel_timestamp,
 )
 from .exceptions import AWDBAPIError
+from .history import (
+    WATER_YEAR_DAYS,
+    SeasonBoundaries,
+    build_snowpack_history,
+    calibrate_snowpack_model,
+    date_to_wy_slot,
+    extract_season_boundaries,
+    run_snowpack_esp,
+    water_year_for_date,
+)
 from .store import SnotelSQLiteStore
 from .summary import (
     DEFAULT_HOURLY_SUMMARY_ELEMENTS,
@@ -48,9 +58,15 @@ __all__ = [
     "SnotelSQLiteStore",
     "SnotelSourceAdapter",
     "SnotelSummary",
+    "SeasonBoundaries",
+    "WATER_YEAR_DAYS",
+    "build_snowpack_history",
+    "calibrate_snowpack_model",
     "clean_hourly_series",
     "clean_outliers",
     "convert_snowpack",
+    "date_to_wy_slot",
+    "extract_season_boundaries",
     "find_awdb_station_triplets",
     "format_utc_timestamp",
     "get_elements_for_duration",
@@ -58,8 +74,10 @@ __all__ = [
     "merge_snotel_summaries",
     "parse_snotel_timestamp",
     "replace_history",
+    "run_snowpack_esp",
     "summarize_observations",
     "summarize_snotel_live",
     "summarize_snotel_store",
     "update_history",
+    "water_year_for_date",
 ]

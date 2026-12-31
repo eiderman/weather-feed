@@ -158,3 +158,15 @@ def to_deterministic_json(data: Any, *, indent: int = 2) -> str:
         ensure_ascii=False,
         default=_json_default,
     ) + "\n"
+
+
+def to_compact_json(data: Any) -> str:
+    """Serialize data to deterministic, compact single-line JSON with a trailing newline."""
+    payload = data.model_dump(mode="json") if isinstance(data, BaseModel) else data
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=_json_default,
+    ) + "\n"

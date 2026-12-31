@@ -211,6 +211,8 @@ class SnotelSourceConfig(_ConfigModel):
     duration: SnotelDurationName = "daily"
     update_db: bool = False
     temp_max_age_minutes: float = 60.0
+    publish_history: bool = True
+    history_baseline_years: int = 20
 
     @property
     def enabled(self) -> bool:
@@ -225,6 +227,13 @@ class SnotelSourceConfig(_ConfigModel):
     @classmethod
     def _coerce_db_path(cls, value: Any) -> Path | None:
         return _normalize_optional_path(value)
+
+    @field_validator("history_baseline_years")
+    @classmethod
+    def _validate_baseline_years(cls, value: int) -> int:
+        if value < 5:
+            raise ValueError(f"sources.snotel.history_baseline_years must be >= 5, got {value}")
+        return value
 
 
 class AstronomySourceConfig(_ConfigModel):

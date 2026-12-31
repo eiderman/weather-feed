@@ -11,15 +11,17 @@ import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from .aggregator import build_weather_snapshot
 from .config import WeatherStationConfig
-from .formatting import atomic_write_text, parse_utc, to_deterministic_json
+from .formatting import atomic_write_text, parse_utc, to_compact_json, to_deterministic_json
 from .git_publish import GitPublishError, publish_to_git
-from .schema import SCHEMA_VERSION, WeatherSnapshot
+from .schema import SCHEMA_VERSION, SnowpackHistorySnapshot, SnowpackOutlook, WeatherSnapshot
 from .sources import SourceClients
+from .sources.snotel import Duration, build_snowpack_history
 from .verification import log_snapshot_to_db
 
 logger = logging.getLogger(__name__)
@@ -47,6 +49,8 @@ class PublishResult:
     degraded_sources: tuple[str, ...]
     verification_logged: bool = False
     site_id: str | None = None
+    snowpack_history_path: Path | None = None
+    wrote_snowpack_history: bool = False
 
 
 @dataclass(frozen=True)
@@ -286,6 +290,151 @@ def _process_site_snapshot(
     )
 
 
+def companion_snowpack_path(output_path: Path) -> Path:
+    """Return the companion `<stem>.snowpack.json` path next to a site snapshot JSON."""
+    return output_path.with_name(f"{output_path.stem}.snowpack.json")
+
+
+def _load_existing_snowpack_history(path: Path) -> SnowpackHistorySnapshot | None:
+    if not path.exists():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return SnowpackHistorySnapshot.model_validate(raw)
+    except Exception as exc:
+        logger.warning("Could not load existing snowpack history from %s: %s", path, exc)
+        return None
+
+
+def _parse_iso_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
+def snowpack_history_needs_update(
+    existing_path: Path,
+    outlook: SnowpackOutlook | None,
+    latest_snotel_date: str | None = None,
+) -> bool:
+    """Return True when companion file is missing, `as_of_date` advanced, or outlook shifted materially."""
+    existing = _load_existing_snowpack_history(existing_path)
+    if existing is None:
+        return True
+
+    target_date = outlook.as_of_date if outlook is not None else latest_snotel_date
+    if target_date and existing.meta.as_of_date != target_date:
+        return True
+
+    prev_outlook = existing.trajectory.outlook if existing.trajectory is not None else None
+    if outlook is None:
+        return False
+    if prev_outlook is None:
+        return True
+
+    if prev_outlook.mode != outlook.mode:
+        return True
+
+    if outlook.mode == "spring_meltout":
+        prev_med = _parse_iso_date(
+            prev_outlook.predicted_meltout_date.median if prev_outlook.predicted_meltout_date else None
+        )
+        new_med = _parse_iso_date(
+            outlook.predicted_meltout_date.median if outlook.predicted_meltout_date else None
+        )
+        if prev_med != new_med:
+            if prev_med is None or new_med is None or abs((new_med - prev_med).days) >= 1:
+                return True
+
+    if outlook.mode == "fall_persistence":
+        prev_prob = prev_outlook.melt_off_probability
+        new_prob = outlook.melt_off_probability
+        if prev_prob is None or new_prob is None:
+            if prev_prob != new_prob:
+                return True
+        elif abs(new_prob - prev_prob) >= 0.10:
+            return True
+
+    return False
+
+
+async def _maybe_write_snowpack_history(
+    config: WeatherStationConfig,
+    output_path: Path,
+    snapshot: WeatherSnapshot,
+    *,
+    dry_run: bool,
+) -> tuple[WeatherSnapshot, Path | None, bool]:
+    """Ensure `<stem>.snowpack.json` is up to date and attach `history_file` to `snapshot`."""
+    snotel_cfg = config.sources.snotel
+    if (
+        not snotel_cfg.enabled
+        or not snotel_cfg.publish_history
+        or snotel_cfg.db_path is None
+        or not snotel_cfg.db_path.exists()
+        or snotel_cfg.triplet is None
+        or snapshot.snowpack is None
+    ):
+        return snapshot, None, False
+
+    companion_path = companion_snowpack_path(output_path)
+    outlook = snapshot.snowpack.outlook
+    latest_date: str | None = None
+    if snapshot.snowpack.snotel_current and snapshot.snowpack.snotel_current.observed_at_utc:
+        latest_date = snapshot.snowpack.snotel_current.observed_at_utc[:10]
+
+    needs_update = snowpack_history_needs_update(companion_path, outlook, latest_date)
+    wrote_companion = False
+    has_companion = companion_path.exists()
+
+    if needs_update:
+        try:
+            db_duration = Duration.HOURLY if snotel_cfg.duration == "hourly" else Duration.DAILY
+            history = await build_snowpack_history(
+                snotel_cfg.db_path,
+                snotel_cfg.triplet,
+                duration=db_duration,
+                baseline_years=snotel_cfg.history_baseline_years,
+                daily_forecast=snapshot.forecast.open_meteo_daily,
+                generated_at_utc=snapshot.meta.generated_at_utc,
+            )
+            if history is not None:
+                if outlook is None and history.trajectory is not None:
+                    snapshot = snapshot.model_copy(
+                        update={
+                            "snowpack": snapshot.snowpack.model_copy(
+                                update={"outlook": history.trajectory.outlook}
+                            )
+                        }
+                    )
+                if not dry_run:
+                    atomic_write_text(companion_path, to_compact_json(history))
+                    wrote_companion = True
+                    has_companion = True
+                else:
+                    logger.info(
+                        "Dry run: would write companion snowpack history to %s.",
+                        companion_path,
+                    )
+        except Exception:
+            logger.exception(
+                "Could not build companion snowpack history for %s from %s; continuing publish.",
+                config.site.slug,
+                snotel_cfg.db_path,
+            )
+
+    if has_companion and snapshot.snowpack is not None:
+        snapshot = snapshot.model_copy(
+            update={"snowpack": snapshot.snowpack.model_copy(update={"history_file": companion_path.name})}
+        )
+        return snapshot, companion_path, wrote_companion
+
+    return snapshot, None, False
+
+
 async def run_publish(
     config: WeatherStationConfig,
     *,
@@ -310,13 +459,27 @@ async def run_publish(
             clients=clients,
             snapshot_builder=snapshot_builder,
         )
+        snapshot, companion_path, wrote_companion = await _maybe_write_snowpack_history(
+            config, output_path, snapshot, dry_run=dry_run
+        )
         result = _process_site_snapshot(config, output_path, snapshot, dry_run=dry_run)
+        result = replace(
+            result,
+            snowpack_history_path=companion_path,
+            wrote_snowpack_history=wrote_companion,
+        )
 
-        if result.wrote_file and pub.git.repo_dir is not None:
+        git_paths: list[Path] = []
+        if result.wrote_file:
+            git_paths.append(output_path)
+        if wrote_companion and companion_path is not None:
+            git_paths.append(companion_path)
+
+        if not dry_run and git_paths and pub.git.repo_dir is not None:
             commit_msg = _format_commit_message(result.generated_at_utc, result.degraded_sources)
             committed, commit_sha, pushed, rebased = publish_to_git(
                 repo_dir=pub.git.repo_dir,
-                output_path=output_path,
+                output_paths=git_paths,
                 commit_message=commit_msg,
                 remote=pub.git.remote,
                 branch=pub.git.branch,
@@ -339,8 +502,9 @@ def build_directory_manifest(
     generated_at_utc: str,
 ) -> dict[str, Any]:
     """Build deterministic `index.json` manifest listing all site snapshots in an output directory."""
-    sites_payload = [
-        {
+    sites_payload: list[dict[str, Any]] = []
+    for cfg, snap, filename, degraded in sorted(entries, key=lambda item: item[0].site.slug):
+        entry: dict[str, Any] = {
             "id": cfg.site.slug,
             "name": snap.location.name,
             "file": filename,
@@ -351,8 +515,9 @@ def build_directory_manifest(
             "generated_at_utc": snap.meta.generated_at_utc,
             "degraded_sources": list(degraded),
         }
-        for cfg, snap, filename, degraded in sorted(entries, key=lambda item: item[0].site.slug)
-    ]
+        if snap.snowpack is not None and snap.snowpack.history_file is not None:
+            entry["snowpack_history_file"] = snap.snowpack.history_file
+        sites_payload.append(entry)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at_utc": generated_at_utc,
@@ -397,13 +562,23 @@ async def run_publish_many(
         all_degraded: list[str] = []
 
         for cfg, site_out, snapshot in collected:
+            snapshot, companion_path, wrote_companion = await _maybe_write_snowpack_history(
+                cfg, site_out, snapshot, dry_run=dry_run
+            )
             res = _process_site_snapshot(cfg, site_out, snapshot, dry_run=dry_run)
+            res = replace(
+                res,
+                snowpack_history_path=companion_path,
+                wrote_snowpack_history=wrote_companion,
+            )
             site_results.append(res)
             manifest_entries.append((cfg, snapshot, site_out.name, res.degraded_sources))
             if res.degraded_sources:
                 all_degraded.append(f"{cfg.site.slug}:{'+'.join(res.degraded_sources)}")
             if res.wrote_file:
                 written_paths.append(site_out)
+            if wrote_companion and companion_path is not None:
+                written_paths.append(companion_path)
 
         run_generated_at = max(r.generated_at_utc for r in site_results)
         wrote_manifest = False
@@ -451,10 +626,12 @@ __all__ = [
     "PublishResult",
     "acquire_process_lock",
     "build_directory_manifest",
+    "companion_snowpack_path",
     "degraded_sources",
     "load_previous_snapshot",
     "publish_to_git",
     "run_publish",
     "run_publish_many",
     "snapshots_substantively_equal",
+    "snowpack_history_needs_update",
 ]

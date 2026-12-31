@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from datetime import datetime
@@ -31,6 +32,9 @@ from .sources import (
     merge_contributions,
     run_source,
 )
+from .sources.snotel import Duration, build_snowpack_history
+
+logger = logging.getLogger(__name__)
 
 
 async def build_weather_snapshot(
@@ -98,6 +102,35 @@ async def build_weather_snapshot(
         open_meteo_hourly=merged.open_meteo_hourly or [],
         open_meteo_daily=merged.open_meteo_daily or [],
     )
+    snowpack = merged.snowpack
+    snotel_cfg = config.sources.snotel
+    if (
+        snowpack is not None
+        and snotel_cfg.enabled
+        and snotel_cfg.publish_history
+        and snotel_cfg.db_path is not None
+        and snotel_cfg.db_path.exists()
+        and snotel_cfg.triplet is not None
+    ):
+        try:
+            db_duration = Duration.HOURLY if snotel_cfg.duration == "hourly" else Duration.DAILY
+            history = await build_snowpack_history(
+                snotel_cfg.db_path,
+                snotel_cfg.triplet,
+                duration=db_duration,
+                baseline_years=snotel_cfg.history_baseline_years,
+                daily_forecast=forecast.open_meteo_daily,
+                generated_at_utc=generated_at_utc,
+            )
+            if history is not None and history.trajectory is not None:
+                snowpack = snowpack.model_copy(update={"outlook": history.trajectory.outlook})
+        except Exception:
+            logger.warning(
+                "Could not compute snowpack outlook for %s from %s; continuing without outlook.",
+                config.site.slug,
+                snotel_cfg.db_path,
+                exc_info=True,
+            )
     alert_thresholds = config.alerts.for_latitude(config.site.latitude)
     aurora = merged.aurora
     if aurora is not None:
@@ -157,7 +190,7 @@ async def build_weather_snapshot(
         alerts=AlertsSection(nws=nws_alerts, synthetic=synthetic_alerts),
         current=current,
         forecast=forecast,
-        snowpack=merged.snowpack,
+        snowpack=snowpack,
         air_quality=merged.air_quality,
         aurora=aurora,
         astronomy=merged.astronomy,
